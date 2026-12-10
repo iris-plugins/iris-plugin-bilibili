@@ -555,6 +555,26 @@ pub fn parse_browse_response(
                         .get("author_name")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let progress = item.get("progress").and_then(Value::as_i64).unwrap_or(0);
+                    let progress_text = if progress < 0 {
+                        Some("已看完".to_owned())
+                    } else if progress >= 5 {
+                        let p = progress as u64;
+                        let (h, m, s) = (p / 3600, (p / 60) % 60, p % 60);
+                        Some(if h > 0 {
+                            format!("看到 {h}:{m:02}:{s:02}")
+                        } else {
+                            format!("看到 {m}:{s:02}")
+                        })
+                    } else {
+                        None
+                    };
+                    let subtitle = match (!author.is_empty(), progress_text) {
+                        (true, Some(p)) => Some(format!("{p} · {author}")),
+                        (false, Some(p)) => Some(p),
+                        (true, None) => Some(author.to_owned()),
+                        (false, None) => None,
+                    };
                     entries.push(SourceEntry {
                         badge: None,
                         description: None,
@@ -567,7 +587,7 @@ pub fn parse_browse_response(
                         size: None,
                         modified_secs: item.get("view_at").and_then(Value::as_u64).map(WireU64),
                         duration: item.get("duration").and_then(Value::as_f64),
-                        subtitle: (!author.is_empty()).then(|| author.to_owned()),
+                        subtitle,
                         variants: Vec::new(),
                         thumbnail: cover_resource(
                             item.get("cover").and_then(Value::as_str).or_else(|| {
@@ -727,4 +747,147 @@ fn finalize_page_entries(entries: &mut Vec<SourceEntry>) -> Result<(), String> {
     }
     *entries = out;
     Ok(())
+}
+
+/// Cloud watch-progress record extracted from Bilibili's `/x/web-interface/history/cursor`.
+#[derive(Clone, Debug)]
+pub struct CloudHistoryHint {
+    pub key: String,
+    pub cid: u64,
+    pub position_secs: u64,
+    pub duration_secs: u64,
+    pub view_at_secs: u64,
+}
+
+/// Auxiliary metadata extracted from browse JSON to speed up playback resolution and resume.
+#[derive(Default, Debug)]
+pub struct BrowseHints {
+    /// Known `(bvid, cid)` pairs so video open can fire `view` and `playurl` in parallel.
+    pub cids: Vec<(String, u64)>,
+    /// Cloud watch-progress hints from history pages.
+    pub history: Vec<CloudHistoryHint>,
+}
+
+/// Extracts `(bvid, cid)` and cloud watch-progress hints from a raw Bilibili browse payload.
+pub fn extract_browse_hints(kind: &BrowseKind, json: &Value) -> BrowseHints {
+    let mut hints = BrowseHints::default();
+    if json.get("code").and_then(Value::as_i64) != Some(0) {
+        return hints;
+    }
+    let data = json
+        .get("data")
+        .or_else(|| json.get("result"))
+        .unwrap_or(&Value::Null);
+
+    let mut push_cid = |bvid: Option<&str>, cid: Option<u64>| {
+        if let (Some(bv), Some(c)) = (bvid.filter(|s| !s.is_empty()), cid.filter(|&c| c > 0)) {
+            hints.cids.push((bv.to_owned(), c));
+        }
+    };
+
+    match kind {
+        BrowseKind::Recommend { .. } => {
+            if let Some(items) = data.get("item").and_then(Value::as_array) {
+                for item in items {
+                    push_cid(
+                        item.get("bvid").and_then(Value::as_str),
+                        item.get("cid").and_then(Value::as_u64),
+                    );
+                }
+            }
+        }
+        BrowseKind::Popular { .. } => {
+            if let Some(list) = data.get("list").and_then(Value::as_array) {
+                for item in list {
+                    push_cid(
+                        item.get("bvid").and_then(Value::as_str),
+                        item.get("cid").and_then(Value::as_u64),
+                    );
+                }
+            }
+        }
+        BrowseKind::Dynamic { .. } => {
+            if let Some(items) = data.get("items").and_then(Value::as_array) {
+                for item in items {
+                    if let Some(archive) = item.pointer("/modules/module_dynamic/major/archive") {
+                        push_cid(
+                            archive.get("bvid").and_then(Value::as_str),
+                            archive.get("cid").and_then(Value::as_u64),
+                        );
+                    }
+                }
+            }
+        }
+        BrowseKind::FavItems { .. } => {
+            if let Some(medias) = data.get("medias").and_then(Value::as_array) {
+                for m in medias {
+                    push_cid(
+                        m.get("bvid").and_then(Value::as_str),
+                        m.pointer("/ugc/first_cid")
+                            .and_then(Value::as_u64)
+                            .or_else(|| m.get("cid").and_then(Value::as_u64)),
+                    );
+                }
+            }
+        }
+        BrowseKind::UgcPages { bvid, .. } => {
+            if let Some(first) = data
+                .get("pages")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+            {
+                push_cid(
+                    Some(bvid.as_str()),
+                    first.get("cid").and_then(Value::as_u64),
+                );
+            }
+        }
+        BrowseKind::History => {
+            if let Some(list) = data.get("list").and_then(Value::as_array) {
+                for item in list {
+                    let hist = item.get("history").unwrap_or(&Value::Null);
+                    let business = hist.get("business").and_then(Value::as_str).unwrap_or("");
+                    let cid = hist.get("cid").and_then(Value::as_u64).unwrap_or(0);
+                    let key = match business {
+                        "pgc" => {
+                            match hist.get("epid").and_then(Value::as_u64).filter(|&v| v > 0) {
+                                Some(ep) => format!("ep:{ep}"),
+                                None => continue,
+                            }
+                        }
+                        "live" => continue,
+                        _ => match hist
+                            .get("bvid")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(bv) => {
+                                push_cid(Some(bv), (cid > 0).then_some(cid));
+                                bv.to_owned()
+                            }
+                            None => continue,
+                        },
+                    };
+                    let duration_secs = item.get("duration").and_then(Value::as_u64).unwrap_or(0);
+                    let raw_progress = item.get("progress").and_then(Value::as_i64).unwrap_or(0);
+                    let position_secs = if raw_progress < 0 {
+                        duration_secs
+                    } else {
+                        raw_progress as u64
+                    };
+                    let view_at_secs = item.get("view_at").and_then(Value::as_u64).unwrap_or(0);
+                    hints.history.push(CloudHistoryHint {
+                        key,
+                        cid,
+                        position_secs,
+                        duration_secs,
+                        view_at_secs,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    hints
 }

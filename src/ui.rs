@@ -1,11 +1,12 @@
 //! Declarative UI for `community.bilibili` (Iris v0.0.25 widgets).
 //!
-//! - Sidebar: a search / direct-play input with the library and settings buttons, the
-//!   now-playing card, the part / episode list and the account line.
+//! - Sidebar: a unified header (search / BV input, 「在看 / 发现 / 我的」 switcher, settings)
+//!   plus three focused pages so browsing, part picking, favorites, watch history and account
+//!   management all happen in place without a pop-up library modal.
 //! - Dock: a part / episode badge and a danmaku badge (Iris shows badges when the video is at
-//!   least ~760 px wide) plus five icon-only toolbar buttons (~620 px and wider).
-//! - Modals: the poster-wall library with tabs, filters and folder drill-down; the login modal
-//!   (QR code polled by a modal timer, or a pasted cookie); the settings modal.
+//!   least ~760 px wide) plus icon-only toolbar buttons (~620 px and wider).
+//! - Modals: only the login modal (QR code polled by a modal timer, or a pasted cookie), the
+//!   settings modal, and the direct-open shortcut modal.
 //!
 //! Every builder stays inside host validation limits (container depth <= 4, <= 512 widgets,
 //! valid action ids, built-in icon names) and strips control / bidi characters from upstream
@@ -13,11 +14,11 @@
 
 use crate::{
     WindowState,
-    auth::{PendingQr, Preferences, StoredSession},
+    auth::{PendingQr, Preferences, StoredSession, WatchHistoryEntry},
     catalog::cover_resource,
     library::{
-        LibTab, LibraryView, MAX_LIBRARY_ENTRIES, MODAL_LIBRARY, MODAL_LOGIN, MODAL_SETTINGS,
-        NowPlaying,
+        LibTab, LibraryView, MAX_SIDEBAR_ENTRIES, MODAL_LOGIN, MODAL_SETTINGS, NowPlaying,
+        SidebarPage,
     },
     playback::qn_label,
 };
@@ -35,8 +36,6 @@ use iris_plugin_sdk::{
 
 const ALERT_HEX: &str = "#FF6B76";
 
-const LIBRARY_MODAL_WIDTH: f32 = 760.0;
-const LIBRARY_MODAL_MAX_HEIGHT: f32 = 820.0;
 const LOGIN_MODAL_WIDTH: f32 = 420.0;
 const LOGIN_MODAL_MAX_HEIGHT: f32 = 720.0;
 const SETTINGS_MODAL_WIDTH: f32 = 520.0;
@@ -52,23 +51,27 @@ struct PosterStyle {
     caption_units: usize,
 }
 
-/// Four per row in the 732 px library body (4 × 174 + 3 × 12).
-const VIDEO_POSTER: PosterStyle = PosterStyle {
-    width: 174.0,
+/// Two wide 16:9 cards per row in the 304-320 px sidebar (2 × 120 + 8 = 248 px).
+const SIDEBAR_VIDEO_POSTER: PosterStyle = PosterStyle {
+    width: 120.0,
     aspect: 16.0 / 9.0,
-    caption_units: 32,
+    caption_units: 22,
 };
-/// Six per row for seasons (6 × 112 + 5 × 12).
-const SEASON_POSTER: PosterStyle = PosterStyle {
-    width: 112.0,
+/// Three portrait 3:4 season posters per row in the sidebar (3 × 76 + 2 × 8 = 244 px).
+const SIDEBAR_SEASON_POSTER: PosterStyle = PosterStyle {
+    width: 76.0,
     aspect: 0.75,
-    caption_units: 20,
+    caption_units: 13,
 };
-const POSTER_GAP: f32 = 12.0;
+const SIDEBAR_POSTER_GAP: f32 = 8.0;
 const POSTER_RADIUS: f32 = 6.0;
-const NOW_PLAYING_COVER_WIDTH: f32 = 96.0;
+const NOW_PLAYING_COVER_WIDTH: f32 = 84.0;
 /// Sidebar episode rows; the resolver already windows playlists to 48 around the current one.
 const MAX_SIDEBAR_PARTS: usize = 48;
+const CONTINUE_ROWS_PLAYING: usize = 3;
+const CONTINUE_ROWS_IDLE: usize = 4;
+const MAX_LOCAL_HISTORY_ROWS: usize = 30;
+const MAX_FILTER_PILLS: usize = 8;
 
 const PLACEHOLDER_COVER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#1C1E26"/><path d="M72 32 L94 45 L72 58 Z" fill="#4A4E5C"/></svg>"##;
 const FOLDER_COVER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#1C1E26"/><path d="M58 30 h16 l6 6 h22 v26 h-44 Z" fill="#4A4E5C"/></svg>"##;
@@ -86,7 +89,7 @@ pub(crate) fn window_commands(
 ) -> Vec<HostCommand> {
     vec![
         HostCommand::SetSidebar {
-            panel: Some(Box::new(build_sidebar(session, state))),
+            panel: Some(Box::new(build_sidebar(session, prefs, state))),
         },
         HostCommand::SetStatuses {
             badges: build_statuses(prefs, state),
@@ -97,34 +100,46 @@ pub(crate) fn window_commands(
     ]
 }
 
-pub(crate) fn build_sidebar(session: &StoredSession, state: &WindowState) -> SidebarPanel {
-    let mut panel = SidebarBuilder::new("哔哩哔哩").section(top_section());
-    if let Some(np) = state.now_playing.as_ref() {
-        panel = panel.section(now_playing_section(np));
-        if np.playlist.len() > 1 {
-            panel = panel.section(parts_section(np));
-        }
+pub(crate) fn build_sidebar(
+    session: &StoredSession,
+    prefs: &Preferences,
+    state: &WindowState,
+) -> SidebarPanel {
+    let sections = match state.library.page {
+        SidebarPage::Watching => watching_page(session, prefs, state),
+        SidebarPage::Discover => discover_page(session, &state.library),
+        SidebarPage::Mine => mine_page(session, prefs, &state.library),
+    };
+    let mut panel = SidebarBuilder::new("哔哩哔哩").section(header_section(&state.library));
+    for section in sections {
+        panel = panel.section(section);
     }
-    panel.section(account_section(session)).build()
+    panel.build()
 }
 
-fn top_section() -> SectionBuilder {
-    SectionBuilder::new("")
+fn header_section(lib: &LibraryView) -> SectionBuilder {
+    let page = lib.page;
+    let mut section = SectionBuilder::new("")
         .widget(Widget::Input {
             id: "bili_q".into(),
             label: None,
-            value: String::new(),
+            value: sanitize_single_line(&lib.query, 128),
             placeholder: "搜索，或粘贴 BV 号 / 链接直接播放".into(),
             secret: false,
             action_id: Some("quick_open".into()),
         })
         .button_group(vec![
-            icon_pill(
-                "片库",
-                "library",
-                "filmstrip",
-                false,
-                "推荐、热门、动态、番剧、直播、收藏和历史",
+            tip(
+                pill("在看", "page.watching", page == SidebarPage::Watching),
+                "正在播放、选集和继续观看",
+            ),
+            tip(
+                pill("发现", "page.discover", page == SidebarPage::Discover),
+                "推荐、热门、番剧、直播和搜索",
+            ),
+            tip(
+                pill("我的", "page.mine", page == SidebarPage::Mine),
+                "观看记录、动态、收藏和 B站账号",
             ),
             icon_pill(
                 "设置",
@@ -133,7 +148,58 @@ fn top_section() -> SectionBuilder {
                 false,
                 "画质、编码、弹幕和账号",
             ),
-        ])
+        ]);
+    if let Some(err) = lib
+        .error
+        .as_deref()
+        .map(|e| sanitize_single_line(e, 200))
+        .filter(|e| !e.is_empty())
+    {
+        section = section.widget(Widget::Row {
+            children: vec![
+                status_label(format!("加载失败：{err}"), true),
+                button("重试", "lib.reload", Some("refresh"), false, None),
+            ],
+            gap: Some(8.0),
+            wrap: false,
+        });
+    } else if lib.loading {
+        section = section.label("加载中…", true, false);
+    }
+    section
+}
+
+// --- 在看 -------------------------------------------------------------------
+
+fn watching_page(
+    session: &StoredSession,
+    prefs: &Preferences,
+    state: &WindowState,
+) -> Vec<SectionBuilder> {
+    let mut out = Vec::new();
+    match state.now_playing.as_ref() {
+        Some(np) => {
+            out.push(now_playing_section(prefs, np));
+            if np.playlist.len() > 1 {
+                out.push(parts_section(np));
+            }
+            if let Some(sec) =
+                continue_watching_section(prefs, Some(&np.key), CONTINUE_ROWS_PLAYING)
+            {
+                out.push(sec);
+            }
+        }
+        None => {
+            if let Some(sec) = continue_watching_section(prefs, None, CONTINUE_ROWS_IDLE) {
+                out.push(sec);
+            }
+            out.push(home_preview_section(&state.library));
+            if !session.is_authenticated() {
+                out.push(login_invite_section());
+            }
+        }
+    }
+    out
 }
 
 /// "P" for multi-part videos, "集" for seasons, "个" for UGC collections.
@@ -158,7 +224,7 @@ fn position_text(np: &NowPlaying) -> String {
     }
 }
 
-fn now_playing_section(np: &NowPlaying) -> SectionBuilder {
+fn now_playing_section(prefs: &Preferences, np: &NowPlaying) -> SectionBuilder {
     let series = sanitize_single_line(&np.series_title, 200);
     let title = sanitize_single_line(&np.title, 200);
     let headline = if series.is_empty() { &title } else { &series };
@@ -171,14 +237,14 @@ fn now_playing_section(np: &NowPlaying) -> SectionBuilder {
         meta.push(position_text(np));
     }
     let mut column = vec![styled_label(
-        truncate_chars(headline, 40),
+        truncate_chars(headline, 36),
         false,
         true,
         Some(13.0),
         None,
     )];
     if !series.is_empty() && !title.is_empty() && title != series && np.part_count > 1 {
-        column.push(plain_label(truncate_chars(&title, 40), false));
+        column.push(plain_label(truncate_chars(&title, 36), false));
     }
     if !meta.is_empty() {
         column.push(plain_label(meta.join(" · "), true));
@@ -219,6 +285,18 @@ fn now_playing_section(np: &NowPlaying) -> SectionBuilder {
         });
     }
     if !np.is_live {
+        buttons.push(tip(
+            pill(
+                if prefs.danmaku_enabled {
+                    "弹幕 开"
+                } else {
+                    "弹幕 关"
+                },
+                "toggle_danmaku",
+                prefs.danmaku_enabled,
+            ),
+            "开关哔哩哔哩弹幕",
+        ));
         buttons.push(icon_pill(
             "刷新弹幕",
             "reload_danmaku",
@@ -258,12 +336,406 @@ fn parts_section(np: &NowPlaying) -> SectionBuilder {
     section
 }
 
+fn continue_watching_section(
+    prefs: &Preferences,
+    skip_key: Option<&str>,
+    max_rows: usize,
+) -> Option<SectionBuilder> {
+    let entries: Vec<(usize, &WatchHistoryEntry)> = prefs
+        .history
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| skip_key != Some(h.key.as_str()))
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let mut section = SectionBuilder::new("继续观看");
+    for (idx, entry) in entries.iter().take(max_rows) {
+        section = section.widget(history_list_item("bili_cw", *idx, entry));
+    }
+    if entries.len() > max_rows {
+        section = section.button_group(vec![pill(
+            format!("全部记录 · {}", prefs.history.len()),
+            "mine.local",
+            false,
+        )]);
+    }
+    Some(section)
+}
+
+fn home_preview_section(lib: &LibraryView) -> SectionBuilder {
+    let mut section = SectionBuilder::new("推荐视频");
+    let posters: Vec<Widget> = lib
+        .home_preview
+        .iter()
+        .enumerate()
+        .take(6)
+        .map(|(idx, entry)| {
+            entry_poster(entry, format!("home.open.{}.{idx}", lib.home_preview_gen))
+        })
+        .collect();
+    if posters.is_empty() {
+        let hint = if lib.loading {
+            "正在加载首页推荐…"
+        } else {
+            "点「更多视频」或「换一批」浏览 B站推荐内容。"
+        };
+        section = section.label(hint, true, false);
+    } else {
+        section = section.widget(Widget::Row {
+            children: posters,
+            gap: Some(SIDEBAR_POSTER_GAP),
+            wrap: true,
+        });
+    }
+    section.button_group(vec![
+        tip(pill("换一批", "lib.home.refresh", false), "刷新首页推荐"),
+        tip(
+            pill("更多视频", "page.discover", false),
+            "去「发现」看推荐、热门、番剧和直播",
+        ),
+    ])
+}
+
+fn login_invite_section() -> SectionBuilder {
+    SectionBuilder::new("登录哔哩哔哩")
+        .label(
+            "登录后可看 1080P+ 高画质、关注动态、收藏夹，并自动同步云端观看进度。",
+            true,
+            false,
+        )
+        .button_group(vec![tip(
+            pill("扫码登录", "login", true),
+            "用哔哩哔哩手机 App 扫码登录",
+        )])
+}
+
+// --- 发现 -------------------------------------------------------------------
+
+fn discover_page(session: &StoredSession, lib: &LibraryView) -> Vec<SectionBuilder> {
+    let mut section = SectionBuilder::new("发现");
+    let folder = lib.folder();
+    if let Some(crumb) = folder {
+        section = section.widget(folder_header(crumb));
+    } else {
+        let mut tabs: Vec<ButtonSpec> = LibTab::DISCOVER_TABS
+            .iter()
+            .map(|tab| {
+                pill(
+                    tab.label(),
+                    format!("lib.tab.{}", tab.key()),
+                    *tab == lib.tab,
+                )
+            })
+            .collect();
+        if lib.tab == LibTab::Search {
+            tabs.push(pill("搜索结果", "lib.tab.search", true));
+        }
+        section = section.button_group(tabs);
+    }
+    if lib.tab == LibTab::Search && folder.is_none() {
+        let q = sanitize_single_line(&lib.query, 64);
+        if !q.is_empty() {
+            section = section.widget(Widget::Row {
+                children: vec![
+                    plain_label(format!("「{}」的结果", truncate_chars(&q, 14)), true),
+                    button(
+                        "清除",
+                        "lib.search.clear",
+                        None,
+                        false,
+                        Some("清除搜索，回到推荐"),
+                    ),
+                ],
+                gap: Some(8.0),
+                wrap: false,
+            });
+        }
+    }
+    for widget in feed_body_widgets(lib, session.is_authenticated(), true) {
+        section = section.widget(widget);
+    }
+    vec![section]
+}
+
+// --- 我的 -------------------------------------------------------------------
+
+fn mine_page(
+    session: &StoredSession,
+    prefs: &Preferences,
+    lib: &LibraryView,
+) -> Vec<SectionBuilder> {
+    let auth = session.is_authenticated();
+    let mut section = SectionBuilder::new("我的");
+    if let Some(crumb) = lib.folder() {
+        section = section.widget(folder_header(crumb));
+    } else {
+        let local_active = lib.mine_local;
+        let tabs = vec![
+            pill(
+                format!("本机 · {}", prefs.history.len()),
+                "mine.local",
+                local_active,
+            ),
+            pill(
+                "动态",
+                "lib.tab.dynamic",
+                !local_active && lib.tab == LibTab::Dynamic,
+            ),
+            pill(
+                "收藏",
+                "lib.tab.favorites",
+                !local_active && lib.tab == LibTab::Favorites,
+            ),
+            pill(
+                "云端历史",
+                "lib.tab.history",
+                !local_active && lib.tab == LibTab::History,
+            ),
+        ];
+        section = section.button_group(tabs);
+    }
+    if lib.mine_local && lib.folder().is_none() {
+        if prefs.history.is_empty() {
+            section = section.label("还没有本机观看记录。", true, false);
+        } else {
+            for (idx, entry) in prefs
+                .history
+                .iter()
+                .enumerate()
+                .take(MAX_LOCAL_HISTORY_ROWS)
+            {
+                section = section.widget(history_list_item("bili_hist", idx, entry));
+            }
+            section = section.widget(button(
+                "清空本机观看记录",
+                "hist.clear",
+                None,
+                false,
+                Some("清空本机保存的 B站观看进度，不影响 B站云端历史"),
+            ));
+        }
+    } else {
+        for widget in feed_body_widgets(lib, auth, false) {
+            section = section.widget(widget);
+        }
+    }
+    vec![account_section(session), section]
+}
+
+fn folder_header(crumb: &crate::library::Crumb) -> Widget {
+    let mut header = vec![button("返回", "lib.back", Some("prev"), false, None)];
+    if crumb.id.starts_with("ss:") {
+        header.push(button(
+            "从头播放",
+            "lib.playall",
+            Some("play"),
+            true,
+            Some("从第一集开始播放，全部剧集会进入播放列表"),
+        ));
+    }
+    header.push(styled_label(
+        truncate_chars(&crumb.title, 22),
+        false,
+        true,
+        Some(12.0),
+        None,
+    ));
+    Widget::Row {
+        children: header,
+        gap: Some(6.0),
+        wrap: true,
+    }
+}
+
+fn feed_body_widgets(lib: &LibraryView, authenticated: bool, show_login_btn: bool) -> Vec<Widget> {
+    let mut out = Vec::new();
+    let at_root = lib.folder().is_none();
+    if at_root && lib.tab.requires_login() && !authenticated {
+        let msg = if show_login_btn {
+            format!("登录后可查看你的{}。", lib.tab.label())
+        } else {
+            format!(
+                "登录后可查看你的{}，请点上方「扫码登录」。",
+                lib.tab.label()
+            )
+        };
+        out.push(plain_label(msg, true));
+        if show_login_btn {
+            out.push(button("扫码登录", "login", None, true, None));
+        }
+        return out;
+    }
+    if let Some(hint) = lib
+        .auth_hint
+        .as_deref()
+        .map(|h| sanitize_single_line(h, 200))
+        .filter(|h| !h.is_empty())
+    {
+        out.push(plain_label(hint, true));
+        if show_login_btn {
+            out.push(button("扫码登录", "login", None, true, None));
+        }
+    }
+
+    for (fi, filter) in lib.page_filters.iter().enumerate() {
+        if filter.options.len() < 2 {
+            continue;
+        }
+        let selected = lib
+            .filters
+            .get(&filter.id)
+            .or(filter.selected.as_ref())
+            .map(String::as_str);
+        let buttons = filter
+            .options
+            .iter()
+            .enumerate()
+            .take(MAX_FILTER_PILLS)
+            .map(|(oi, option)| {
+                pill(
+                    sanitize_single_line(&option.label, 24),
+                    format!("lib.f.{fi}.{oi}"),
+                    selected == Some(option.value.as_str()),
+                )
+            })
+            .collect();
+        out.push(Widget::ButtonGroup { buttons });
+    }
+
+    let posters: Vec<Widget> = lib
+        .entries
+        .iter()
+        .enumerate()
+        .take(MAX_SIDEBAR_ENTRIES)
+        .map(|(idx, entry)| entry_poster(entry, format!("lib.open.{}.{idx}", lib.list_gen)))
+        .collect();
+    if posters.is_empty() {
+        if !lib.loading && lib.error.is_none() && lib.auth_hint.is_none() {
+            let hint = if lib.search_pending() {
+                "在上方输入框输入关键词按回车搜索。"
+            } else if lib.tab == LibTab::Search {
+                "没有找到相关内容，换个关键词或类型试试。"
+            } else {
+                "这里暂时没有内容。"
+            };
+            out.push(plain_label(hint, true));
+            if lib.loaded && !lib.search_pending() {
+                out.push(button("刷新", "lib.reload", Some("refresh"), false, None));
+            }
+        }
+        return out;
+    }
+    out.push(Widget::Row {
+        children: posters,
+        gap: Some(SIDEBAR_POSTER_GAP),
+        wrap: true,
+    });
+    if !lib.loading && lib.next_page.is_some() {
+        out.push(button("加载更多", "lib.more", None, false, None));
+    }
+    out
+}
+
+fn history_list_item(prefix: &str, idx: usize, entry: &WatchHistoryEntry) -> Widget {
+    let mut sub_parts = Vec::new();
+    if entry.position_secs >= 5 {
+        sub_parts.push(format!(
+            "看到 {}",
+            format_duration(entry.position_secs as f64)
+        ));
+    }
+    let owner = sanitize_single_line(&entry.owner, 48);
+    if !owner.is_empty() {
+        sub_parts.push(owner);
+    }
+    let badge = if entry.part_count > 1 {
+        Some(format!("P{}/{}", entry.part_index.max(1), entry.part_count))
+    } else if entry.duration_secs > 0 {
+        Some(format_duration(entry.duration_secs as f64))
+    } else {
+        None
+    };
+    Widget::ListItem {
+        id: format!("{prefix}_{idx}"),
+        title: truncate_chars(
+            &sanitize_single_line(
+                if entry.title.is_empty() {
+                    &entry.entry_id
+                } else {
+                    &entry.title
+                },
+                160,
+            ),
+            40,
+        ),
+        subtitle: (!sub_parts.is_empty()).then(|| sub_parts.join(" · ")),
+        badge,
+        active: false,
+        action_id: format!("hist.open.{idx}"),
+        thumbnail: cover_resource(Some(&entry.cover)),
+        badge_color: None,
+        secondary_action: None,
+    }
+}
+
+fn entry_poster(entry: &SourceEntry, action_id: String) -> Widget {
+    let is_season = entry.id.starts_with("ss:");
+    let style = if is_season {
+        SIDEBAR_SEASON_POSTER
+    } else {
+        SIDEBAR_VIDEO_POSTER
+    };
+    let mut meta = entry
+        .subtitle
+        .as_deref()
+        .map(|s| sanitize_single_line(s, 96))
+        .unwrap_or_default();
+    if let Some(duration) = entry.duration.filter(|d| *d >= 1.0)
+        && entry.kind == SourceEntryKind::Video
+    {
+        let text = format_duration(duration);
+        meta = if meta.is_empty() {
+            text
+        } else {
+            format!("{text} · {meta}")
+        };
+    }
+    let caption = format!(
+        "{}\n{}",
+        caption_line(&sanitize_single_line(&entry.name, 160), style.caption_units),
+        caption_line(&meta, style.caption_units)
+    );
+    let mut remote = entry.thumbnail.clone();
+    if is_season && let Some(thumb) = remote.as_mut() {
+        thumb.url = thumb.url.replace("@320w_180h_1c", "@240w_320h_1c");
+    }
+    let svg = remote.is_none().then(|| {
+        if entry.id.starts_with("fav:") {
+            FOLDER_COVER_SVG.to_owned()
+        } else {
+            PLACEHOLDER_COVER_SVG.to_owned()
+        }
+    });
+    Widget::Image {
+        remote,
+        svg,
+        width: Some(style.width),
+        height: None,
+        aspect_ratio: Some(style.aspect),
+        radius: Some(POSTER_RADIUS),
+        caption: Some(caption),
+        action_id: Some(action_id),
+    }
+}
+
 fn account_section(session: &StoredSession) -> SectionBuilder {
-    let section = SectionBuilder::new("账号");
+    let section = SectionBuilder::new("B站账号");
     if !session.is_authenticated() {
         return section
             .label(
-                "登录后可以看 1080P 以上画质、关注动态、收藏夹和观看历史。",
+                "登录后可以看 1080P 以上画质、关注动态、收藏夹和云端历史。",
                 true,
                 false,
             )
@@ -310,7 +782,7 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
     let Some(np) = state.now_playing.as_ref() else {
         return vec![
             StatusBadgeBuilder::new("bili_np", "哔哩哔哩")
-                .tooltip("打开哔哩哔哩片库")
+                .tooltip("打开哔哩哔哩发现页")
                 .action("library")
                 .build(),
         ];
@@ -338,7 +810,7 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
         tooltip.push_str(" · 点击查看选集");
         (position_text(np), "focus_parts")
     } else {
-        tooltip.push_str(" · 点击打开片库");
+        tooltip.push_str(" · 点击浏览更多视频");
         ("B站".to_owned(), "library")
     };
     badges.push(
@@ -369,9 +841,9 @@ pub(crate) fn build_toolbar(prefs: &Preferences, state: &WindowState) -> Vec<Too
     let np = state.now_playing.as_ref().filter(|np| !np.is_live);
     let has_parts = np.is_some_and(|np| np.playlist.len() > 1);
     let mut buttons = vec![
-        ToolbarButtonBuilder::new("bili_tb_lib", "片库", "library")
+        ToolbarButtonBuilder::new("bili_tb_lib", "发现", "library")
             .icon("filmstrip")
-            .tooltip("打开哔哩哔哩片库")
+            .tooltip("在侧栏打开哔哩哔哩发现页")
             .build(),
     ];
     if has_parts {
@@ -410,232 +882,6 @@ pub(crate) fn build_toolbar(prefs: &Preferences, state: &WindowState) -> Vec<Too
         );
     }
     buttons
-}
-
-// ---------------------------------------------------------------------------
-// Library modal
-// ---------------------------------------------------------------------------
-
-pub(crate) fn build_library_modal(lib: &LibraryView, authenticated: bool) -> PluginModal {
-    let mut modal = ModalBuilder::new(MODAL_LIBRARY, "哔哩哔哩片库")
-        .width(LIBRARY_MODAL_WIDTH)
-        .max_height(LIBRARY_MODAL_MAX_HEIGHT);
-    let folder = lib.folder();
-    if let Some(crumb) = folder {
-        let mut header = vec![button("返回", "lib.back", Some("prev"), false, None)];
-        if crumb.id.starts_with("ss:") {
-            header.push(button(
-                "从头播放",
-                "lib.playall",
-                Some("play"),
-                true,
-                Some("从第一集开始播放，全部剧集会进入播放列表"),
-            ));
-        }
-        header.push(styled_label(
-            truncate_chars(&crumb.title, 40),
-            false,
-            true,
-            Some(14.0),
-            None,
-        ));
-        modal = modal.widget(Widget::Row {
-            children: header,
-            gap: Some(10.0),
-            wrap: false,
-        });
-    } else {
-        let tabs = LibTab::ALL
-            .iter()
-            .map(|tab| {
-                let action = format!("lib.tab.{}", tab.key());
-                let mut spec = pill(tab.label(), action, *tab == lib.tab);
-                if tab.requires_login() && !authenticated {
-                    spec.tooltip = Some("需要登录".into());
-                }
-                spec
-            })
-            .collect();
-        modal = modal.button_group(tabs);
-    }
-
-    let searching = lib.tab == LibTab::Search && folder.is_none();
-    if searching {
-        modal = modal.widget(Widget::Input {
-            id: "q".into(),
-            label: None,
-            value: sanitize_single_line(&lib.query, 128),
-            placeholder: "输入关键词按回车搜索，也可以粘贴 BV 号 / 链接直接播放".into(),
-            secret: false,
-            action_id: None,
-        });
-    }
-
-    for widget in library_body(lib, authenticated) {
-        modal = modal.widget(widget);
-    }
-
-    if searching {
-        modal.submit_label("搜索").cancel_label("关闭").build()
-    } else {
-        modal.hide_footer(true).build()
-    }
-}
-
-fn library_body(lib: &LibraryView, authenticated: bool) -> Vec<Widget> {
-    let mut out = Vec::new();
-    let at_root = lib.folder().is_none();
-    if at_root && lib.tab.requires_login() && !authenticated {
-        out.push(note(vec![
-            styled_label(
-                format!("登录后可以看你的{}", lib.tab.label()),
-                false,
-                true,
-                None,
-                None,
-            ),
-            plain_label("用哔哩哔哩手机 App 扫码就能登录。", true),
-        ]));
-        out.push(button("扫码登录", "login", None, true, None));
-        return out;
-    }
-    if let Some(hint) = lib
-        .auth_hint
-        .as_deref()
-        .map(|h| sanitize_single_line(h, 200))
-        .filter(|h| !h.is_empty())
-    {
-        out.push(note(vec![plain_label(hint, true)]));
-        out.push(button("扫码登录", "login", None, true, None));
-    }
-
-    for (fi, filter) in lib.page_filters.iter().enumerate() {
-        if filter.options.len() < 2 {
-            continue;
-        }
-        let selected = lib
-            .filters
-            .get(&filter.id)
-            .or(filter.selected.as_ref())
-            .map(String::as_str);
-        let buttons = filter
-            .options
-            .iter()
-            .enumerate()
-            .take(16)
-            .map(|(oi, option)| {
-                pill(
-                    sanitize_single_line(&option.label, 32),
-                    format!("lib.f.{fi}.{oi}"),
-                    selected == Some(option.value.as_str()),
-                )
-            })
-            .collect();
-        out.push(Widget::ButtonGroup { buttons });
-    }
-
-    if let Some(err) = lib
-        .error
-        .as_deref()
-        .map(|e| sanitize_single_line(e, 240))
-        .filter(|e| !e.is_empty())
-    {
-        out.push(Widget::Row {
-            children: vec![
-                status_label(format!("加载失败：{err}"), true),
-                button("重试", "lib.reload", Some("refresh"), false, None),
-            ],
-            gap: Some(8.0),
-            wrap: false,
-        });
-    }
-
-    let posters: Vec<Widget> = lib
-        .entries
-        .iter()
-        .enumerate()
-        .take(MAX_LIBRARY_ENTRIES)
-        .map(|(idx, entry)| entry_poster(entry, format!("lib.open.{}.{idx}", lib.list_gen)))
-        .collect();
-    if posters.is_empty() {
-        if lib.loading {
-            out.push(note(vec![plain_label("加载中…", true)]));
-        } else if lib.error.is_none() && lib.auth_hint.is_none() {
-            let hint = if lib.search_pending() {
-                "输入关键词后按回车搜索。"
-            } else if lib.tab == LibTab::Search {
-                "没有找到相关内容，换个关键词或类型试试。"
-            } else {
-                "这里还没有内容。"
-            };
-            out.push(note(vec![plain_label(hint, true)]));
-            if lib.loaded && !lib.search_pending() {
-                out.push(button("刷新", "lib.reload", Some("refresh"), false, None));
-            }
-        }
-        return out;
-    }
-    out.push(Widget::Row {
-        children: posters,
-        gap: Some(POSTER_GAP),
-        wrap: true,
-    });
-    if lib.loading {
-        out.push(note(vec![plain_label("加载中…", true)]));
-    } else if lib.next_page.is_some() {
-        out.push(button("加载更多", "lib.more", None, false, None));
-    }
-    out
-}
-
-fn entry_poster(entry: &SourceEntry, action_id: String) -> Widget {
-    let is_season = entry.id.starts_with("ss:");
-    let style = if is_season {
-        SEASON_POSTER
-    } else {
-        VIDEO_POSTER
-    };
-    let mut meta = entry
-        .subtitle
-        .as_deref()
-        .map(|s| sanitize_single_line(s, 96))
-        .unwrap_or_default();
-    if let Some(duration) = entry.duration.filter(|d| *d >= 1.0)
-        && entry.kind == SourceEntryKind::Video
-    {
-        let text = format_duration(duration);
-        meta = if meta.is_empty() {
-            text
-        } else {
-            format!("{text} · {meta}")
-        };
-    }
-    let caption = format!(
-        "{}\n{}",
-        caption_line(&sanitize_single_line(&entry.name, 160), style.caption_units),
-        caption_line(&meta, style.caption_units)
-    );
-    let mut remote = entry.thumbnail.clone();
-    if is_season && let Some(thumb) = remote.as_mut() {
-        thumb.url = thumb.url.replace("@320w_180h_1c", "@240w_320h_1c");
-    }
-    let svg = remote.is_none().then(|| {
-        if entry.id.starts_with("fav:") {
-            FOLDER_COVER_SVG.to_owned()
-        } else {
-            PLACEHOLDER_COVER_SVG.to_owned()
-        }
-    });
-    Widget::Image {
-        remote,
-        svg,
-        width: Some(style.width),
-        height: None,
-        aspect_ratio: Some(style.aspect),
-        radius: Some(POSTER_RADIUS),
-        caption: Some(caption),
-        action_id: Some(action_id),
-    }
 }
 
 // ---------------------------------------------------------------------------

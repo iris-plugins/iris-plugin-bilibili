@@ -29,8 +29,14 @@ use iris_plugin_sdk::{
     serde_json::{self, Value},
 };
 use playback::VideoMeta;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use wbi::BiliTarget;
+
+const MAX_BVID_CID_CACHE: usize = 256;
+const MAX_VIEW_CACHE: usize = 24;
+const MAX_SEASON_CACHE: usize = 12;
+const PROGRESS_SAVE_STEP_SECS: f64 = 15.0;
+const HEARTBEAT_STEP_SECS: u64 = 30;
 
 /// Where a catalog browse answers: the host's Sources sidebar, or the plugin's library modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +70,17 @@ pub(crate) struct PendingWbiPlayurl {
     pub requested_entry_id: String,
     pub meta: VideoMeta,
     pub variant: Option<String>,
+}
+
+/// Tracks a concurrent `view` + `playurl` resolve pair started when `cid` is known upfront.
+pub(crate) struct ParallelResolve {
+    pub requested_entry_id: String,
+    pub prefetched_cid: u64,
+    pub variant: Option<String>,
+    pub meta: Option<VideoMeta>,
+    pub play_json: Option<Value>,
+    pub play_in_flight: bool,
+    pub play_needs_wbi_retry: bool,
 }
 
 pub(crate) enum HttpFlow {
@@ -120,12 +137,18 @@ pub(crate) enum HttpFlow {
         retried_wbi: bool,
         used_mixin: Option<String>,
     },
+    ResolveParallelPlay {
+        request_id: Id,
+        cid: u64,
+        used_mixin: Option<String>,
+    },
     ResolveLivePlay {
         request_id: Id,
         room_id: u64,
         source_id: String,
         variant: Option<String>,
     },
+    Heartbeat,
     DanmakuXml {
         media: Id,
         cid: u64,
@@ -183,6 +206,7 @@ pub(crate) struct WindowState {
     pub browse_page: Option<catalog::PageCache>,
     pub pending_wbi_browse: Vec<PendingWbiBrowse>,
     pub pending_wbi_playurl: Vec<PendingWbiPlayurl>,
+    pub parallel_resolves: BTreeMap<Id, ParallelResolve>,
     pub secret_write_op: Option<(Id, u64, StoredSession, bool)>,
     pub logout_secret_op: Option<(Id, u64)>,
     pub background_secret_ops: BTreeSet<Id>,
@@ -202,6 +226,7 @@ pub(crate) struct WindowState {
     pub resolved_np: Vec<library::NowPlaying>,
     pub np_serial: u64,
     pub settings_open: bool,
+    pub sidebar_open: bool,
 }
 
 #[derive(Default)]
@@ -211,6 +236,14 @@ pub struct BilibiliPlugin {
     pub(crate) prefs: Preferences,
     pub(crate) wbi: WbiKeys,
     pub(crate) cid_lookup: enhance::CidCache,
+    /// `(bvid, cid)` harvested from browse feeds so playback can start `playurl` in parallel with `view`.
+    pub(crate) bvid_cid_cache: VecDeque<(String, u64)>,
+    /// Cached `/x/web-interface/view` JSON keyed by `bvid` for instant part/variant switches.
+    pub(crate) view_cache: VecDeque<(String, Value)>,
+    /// Cached `/pgc/view/web/season` JSON keyed by `season_id` (plus episode lookup) for instant episode switches.
+    pub(crate) season_cache: VecDeque<(u64, Value)>,
+    /// Cloud watch progress from `/x/web-interface/history/cursor` (`key -> (cid, pos, dur, view_at)`).
+    pub(crate) cloud_progress: BTreeMap<String, (u64, u64, u64, u64)>,
     synced_sources_auth: Option<bool>,
     pub(crate) init_secret_op: Option<Id>,
     init_prefs_op: Option<Id>,
@@ -349,6 +382,240 @@ impl BilibiliPlugin {
         self.session.buvid3 = wbi::generate_buvid3(&entropy, now_ms);
     }
 
+    pub(crate) fn clear_resolve_caches(&mut self) {
+        self.view_cache.clear();
+        self.season_cache.clear();
+        self.cloud_progress.clear();
+    }
+
+    pub(crate) fn resume_position_for(&self, key: &str, cid: u64) -> Option<f64> {
+        let local = self
+            .prefs
+            .history
+            .iter()
+            .find(|h| h.key == key && (cid == 0 || h.cid == 0 || h.cid == cid));
+        let cloud = self
+            .cloud_progress
+            .get(key)
+            .filter(|(c, ..)| cid == 0 || *c == 0 || *c == cid);
+        let (pos, dur) = match (local, cloud) {
+            (Some(l), Some((_, cpos, cdur, cview))) => {
+                if *cview > l.updated_at_secs {
+                    (*cpos, *cdur)
+                } else {
+                    (l.position_secs, l.duration_secs)
+                }
+            }
+            (Some(l), None) => (l.position_secs, l.duration_secs),
+            (None, Some((_, cpos, cdur, _))) => (*cpos, *cdur),
+            (None, None) => return None,
+        };
+        if pos < auth::RESUME_MIN_SECS {
+            return None;
+        }
+        if dur > auth::RESUME_END_MARGIN_SECS && pos + auth::RESUME_END_MARGIN_SECS >= dur {
+            return None;
+        }
+        Some(pos as f64)
+    }
+
+    pub(crate) fn cache_bvid_cid(&mut self, bvid: &str, cid: u64) {
+        if bvid.is_empty() || cid == 0 {
+            return;
+        }
+        self.bvid_cid_cache.retain(|(k, _)| k != bvid);
+        while self.bvid_cid_cache.len() >= MAX_BVID_CID_CACHE {
+            self.bvid_cid_cache.pop_front();
+        }
+        self.bvid_cid_cache.push_back((bvid.to_owned(), cid));
+    }
+
+    pub(crate) fn lookup_bvid_cid(&self, bvid: &str) -> Option<u64> {
+        self.bvid_cid_cache
+            .iter()
+            .rev()
+            .find_map(|(k, cid)| (k == bvid).then_some(*cid))
+    }
+
+    pub(crate) fn cache_view_json(&mut self, bvid: &str, json: Value) {
+        if bvid.is_empty() {
+            return;
+        }
+        self.view_cache.retain(|(k, _)| k != bvid);
+        while self.view_cache.len() >= MAX_VIEW_CACHE {
+            self.view_cache.pop_front();
+        }
+        self.view_cache.push_back((bvid.to_owned(), json));
+    }
+
+    pub(crate) fn lookup_view_json(&self, bvid: &str) -> Option<Value> {
+        self.view_cache
+            .iter()
+            .rev()
+            .find_map(|(k, v)| (k == bvid).then(|| v.clone()))
+    }
+
+    pub(crate) fn cache_season_json(&mut self, json: Value) {
+        let season_id = json
+            .pointer("/result/season_id")
+            .or_else(|| json.pointer("/data/season_id"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if season_id == 0 {
+            return;
+        }
+        self.season_cache.retain(|(id, _)| *id != season_id);
+        while self.season_cache.len() >= MAX_SEASON_CACHE {
+            self.season_cache.pop_front();
+        }
+        self.season_cache.push_back((season_id, json));
+    }
+
+    pub(crate) fn lookup_season_by_id(&self, season_id: u64) -> Option<Value> {
+        self.season_cache
+            .iter()
+            .rev()
+            .find_map(|(id, v)| (*id == season_id).then(|| v.clone()))
+    }
+
+    pub(crate) fn lookup_season_by_ep(&self, ep_id: u64) -> Option<Value> {
+        self.season_cache.iter().rev().find_map(|(_, v)| {
+            let eps = v
+                .pointer("/result/episodes")
+                .or_else(|| v.pointer("/data/episodes"))
+                .and_then(Value::as_array)?;
+            let found = eps.iter().any(|e| {
+                e.get("ep_id")
+                    .or_else(|| e.get("id"))
+                    .and_then(Value::as_u64)
+                    == Some(ep_id)
+            });
+            found.then(|| v.clone())
+        })
+    }
+
+    pub(crate) fn start_http_post(
+        &self,
+        state: &mut WindowState,
+        url: String,
+        form_body: &str,
+        flow: HttpFlow,
+        host: &mut impl Host,
+    ) -> Result<(), ErrorCode> {
+        if state.http_jobs.len() >= 5 {
+            return Err(ErrorCode::Backpressure);
+        }
+        let mut headers = self.session.api_headers();
+        headers.push((
+            "Content-Type".into(),
+            "application/x-www-form-urlencoded".into(),
+        ));
+        let blob = host.blob(form_body.as_bytes())?;
+        let submit = host.submit(&Task::HttpStart {
+            method: "POST".into(),
+            url: url.clone(),
+            headers,
+            body_handle: Some(blob),
+            stream_body: false,
+            follow_redirects: true,
+            timeout_ms: Some(15_000),
+            origin_grant: None,
+        });
+        host.close(blob);
+        let op = submit?;
+        state.http_jobs.insert(
+            op,
+            ActiveHttp {
+                op,
+                stream: None,
+                status: 0,
+                final_url: url,
+                headers: Vec::new(),
+                body: Vec::new(),
+                request_id: None,
+                flow,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn save_watch_progress(
+        &mut self,
+        state: &mut WindowState,
+        host: &mut impl Host,
+        now_secs: u64,
+        force_heartbeat: bool,
+    ) {
+        let Some(np) = state
+            .now_playing
+            .as_mut()
+            .filter(|np| !np.is_live && np.opened && !np.key.is_empty())
+        else {
+            return;
+        };
+        let pos_secs = np.position_secs.max(0.0).round() as u64;
+        let dur_secs = np.duration_secs.max(0.0).round() as u64;
+        let changed = np.saved_position_secs != Some(pos_secs);
+        if changed {
+            np.saved_position_secs = Some(pos_secs);
+            let entry = auth::WatchHistoryEntry {
+                entry_id: if np.entry_id.is_empty() {
+                    np.key.clone()
+                } else {
+                    np.entry_id.clone()
+                },
+                key: np.key.clone(),
+                cid: np.cid.unwrap_or(0),
+                title: if np.series_title.is_empty() {
+                    np.title.clone()
+                } else {
+                    np.series_title.clone()
+                },
+                owner: np.owner.clone(),
+                cover: np.cover.clone(),
+                position_secs: pos_secs,
+                duration_secs: dur_secs,
+                part_index: np.part_index,
+                part_count: np.part_count,
+                updated_at_secs: now_secs,
+            };
+            self.prefs.record_watch(entry);
+            self.persist_prefs(host);
+        }
+        // Mirror progress back to Bilibili cloud history when logged in with CSRF token.
+        let Some(np) = state
+            .now_playing
+            .as_mut()
+            .filter(|np| !np.is_live && np.opened && np.aid > 0)
+        else {
+            return;
+        };
+        let cid = np.cid.unwrap_or(0);
+        if cid == 0 || !self.session.is_authenticated() || self.session.bili_jct.is_empty() {
+            return;
+        }
+        let should_hb = force_heartbeat
+            || np
+                .last_heartbeat_secs
+                .is_none_or(|prev| pos_secs.abs_diff(prev) >= HEARTBEAT_STEP_SECS);
+        if !should_hb || np.last_heartbeat_secs == Some(pos_secs) {
+            return;
+        }
+        let aid = np.aid;
+        np.last_heartbeat_secs = Some(pos_secs);
+        let body = format!(
+            "aid={aid}&cid={cid}&played_time={pos_secs}&csrf={}",
+            wbi::encode_query_component(&self.session.bili_jct)
+        );
+        let _ = self.start_http_post(
+            state,
+            "https://api.bilibili.com/x/click-interface/web/heartbeat".into(),
+            &body,
+            HttpFlow::Heartbeat,
+            host,
+        );
+    }
+
     pub(crate) fn maybe_sync_sources(&mut self) -> Option<HostCommand> {
         let auth = self.session.is_authenticated();
         if self.synced_sources_auth == Some(auth) {
@@ -459,6 +726,7 @@ impl BilibiliPlugin {
                 state
                     .pending_wbi_playurl
                     .retain(|p| p.request_id != request_id);
+                state.parallel_resolves.remove(&request_id);
                 let ids: Vec<Id> = state
                     .http_jobs
                     .iter()
@@ -502,14 +770,20 @@ impl BilibiliPlugin {
                 entry_id,
                 variant,
                 ..
-            } => {
-                Ok(self
-                    .begin_resolve_target(state, request_id, &source_id, &entry_id, variant, host))
-            }
-            HostEvent::ResolveUrl { request_id, url } => {
-                Ok(self.begin_resolve_target(state, request_id, "recommend", &url, None, host))
-            }
+            } => Ok(self.begin_resolve_target(
+                state, request_id, &source_id, &entry_id, variant, host, now_secs,
+            )),
+            HostEvent::ResolveUrl { request_id, url } => Ok(self.begin_resolve_target(
+                state,
+                request_id,
+                "recommend",
+                &url,
+                None,
+                host,
+                now_secs,
+            )),
             HostEvent::MediaOpened { snapshot, .. } => {
+                self.save_watch_progress(state, host, now_secs, true);
                 state.active_media = snapshot.media;
                 state.overlay_gen = state.generation;
                 state.danmaku.clear();
@@ -541,6 +815,51 @@ impl BilibiliPlugin {
                     live,
                     snapshot.title.as_deref(),
                 );
+                if let Some(np) = state.now_playing.as_mut() {
+                    np.opened = true;
+                    if snapshot.position.is_finite() && snapshot.position >= 0.0 {
+                        np.position_secs = snapshot.position;
+                    }
+                    if snapshot.duration.is_finite() && snapshot.duration > 0.0 {
+                        np.duration_secs = snapshot.duration;
+                    }
+                    np.paused = snapshot.paused;
+                    if !np.is_live && !np.key.is_empty() {
+                        let cid = np.cid.unwrap_or(0);
+                        let raw_pos = np.position_secs.max(0.0).round() as u64;
+                        let prior_pos = self
+                            .prefs
+                            .history
+                            .iter()
+                            .find(|h| h.key == np.key && (cid == 0 || h.cid == 0 || h.cid == cid))
+                            .map(|h| h.position_secs)
+                            .unwrap_or(0);
+                        let pos_secs = if raw_pos == 0 { prior_pos } else { raw_pos };
+                        let dur_secs = np.duration_secs.max(0.0).round() as u64;
+                        np.saved_position_secs = Some(pos_secs);
+                        self.prefs.record_watch(auth::WatchHistoryEntry {
+                            entry_id: if np.entry_id.is_empty() {
+                                np.key.clone()
+                            } else {
+                                np.entry_id.clone()
+                            },
+                            key: np.key.clone(),
+                            cid,
+                            title: if np.series_title.is_empty() {
+                                np.title.clone()
+                            } else {
+                                np.series_title.clone()
+                            },
+                            owner: np.owner.clone(),
+                            cover: np.cover.clone(),
+                            position_secs: pos_secs,
+                            duration_secs: dur_secs,
+                            part_index: np.part_index,
+                            part_count: np.part_count,
+                            updated_at_secs: now_secs,
+                        });
+                    }
+                }
                 if let Some((bvid, aid, cid)) = resolved {
                     state.active_cid = Some(cid);
                     state.active_bvid = bvid.clone();
@@ -554,7 +873,50 @@ impl BilibiliPlugin {
                 cmds.extend(self.sync_ui(state));
                 Ok(cmds)
             }
+            HostEvent::Tick {
+                position,
+                duration,
+                paused,
+                ..
+            } => {
+                let mut should_save = false;
+                let mut paused_now = false;
+                if let Some(np) = state
+                    .now_playing
+                    .as_mut()
+                    .filter(|np| !np.is_live && np.opened)
+                {
+                    if position.is_finite() && position >= 0.0 {
+                        np.position_secs = position;
+                    }
+                    if duration.is_finite() && duration > 0.0 {
+                        np.duration_secs = duration;
+                    }
+                    paused_now = paused && !np.paused;
+                    np.paused = paused;
+                    let saved = np.saved_position_secs.unwrap_or(0) as f64;
+                    let moved = (np.position_secs - saved).abs() >= PROGRESS_SAVE_STEP_SECS;
+                    should_save = paused_now || (!paused && moved);
+                }
+                if should_save {
+                    self.save_watch_progress(state, host, now_secs, paused_now);
+                }
+                Ok(Vec::new())
+            }
+            HostEvent::MediaEnded { .. } => {
+                if let Some(np) = state
+                    .now_playing
+                    .as_mut()
+                    .filter(|np| !np.is_live && np.opened)
+                    && np.duration_secs > 0.0
+                {
+                    np.position_secs = np.duration_secs;
+                }
+                self.save_watch_progress(state, host, now_secs, true);
+                Ok(Vec::new())
+            }
             HostEvent::MediaClosed { .. } => {
+                self.save_watch_progress(state, host, now_secs, true);
                 if state.now_playing.take().is_some() {
                     Ok(self.sync_ui(state))
                 } else {
@@ -571,6 +933,14 @@ impl BilibiliPlugin {
                 state.overlay_window = Some(window);
                 Ok(self.push_danmaku_window(state, host))
             }
+            HostEvent::WorkspaceChanged { sidebar_open, .. } => {
+                let opened_now = sidebar_open && !state.sidebar_open;
+                state.sidebar_open = sidebar_open;
+                if opened_now {
+                    return Ok(self.ensure_home_preview_loaded(state, host, now_secs));
+                }
+                Ok(Vec::new())
+            }
             HostEvent::Command { id, .. } => self.handle_action(state, &id, None, host, now_secs),
             HostEvent::Action { id, value, .. } => {
                 self.handle_action(state, &id, value, host, now_secs)
@@ -581,7 +951,6 @@ impl BilibiliPlugin {
             HostEvent::ModalCancel { id } => {
                 match id.as_str() {
                     library::MODAL_LOGIN => state.qr = None,
-                    library::MODAL_LIBRARY => state.library.open = false,
                     library::MODAL_SETTINGS => state.settings_open = false,
                     _ => {}
                 }
@@ -591,6 +960,7 @@ impl BilibiliPlugin {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_resolve_target(
         &self,
         state: &mut WindowState,
@@ -599,6 +969,7 @@ impl BilibiliPlugin {
         raw_target: &str,
         variant: Option<String>,
         host: &mut impl Host,
+        now_secs: u64,
     ) -> Vec<HostCommand> {
         let Some(target) = wbi::parse_target(raw_target) else {
             return vec![HostCommand::SourceError {
@@ -607,109 +978,248 @@ impl BilibiliPlugin {
             }];
         };
         let requested_entry_id = raw_target.to_owned();
-        let res = match target {
-            BiliTarget::Bvid { bvid, cid, page } => self.start_http(
-                state,
-                "GET",
-                format!(
-                    "https://api.bilibili.com/x/web-interface/view?bvid={}",
-                    wbi::encode_query_component(&bvid)
-                ),
-                true,
-                Some(request_id),
-                HttpFlow::ResolveView {
-                    request_id,
-                    source_id: source_id.into(),
-                    requested_entry_id,
-                    cid,
-                    page,
-                    variant,
-                },
-                host,
-            ),
-            BiliTarget::Aid { aid, cid, page } => self.start_http(
-                state,
-                "GET",
-                format!("https://api.bilibili.com/x/web-interface/view?aid={aid}"),
-                true,
-                Some(request_id),
-                HttpFlow::ResolveView {
-                    request_id,
-                    source_id: source_id.into(),
-                    requested_entry_id,
-                    cid,
-                    page,
-                    variant,
-                },
-                host,
-            ),
-            BiliTarget::Episode(ep_id) => self.start_http(
-                state,
-                "GET",
-                format!("https://api.bilibili.com/pgc/view/web/season?ep_id={ep_id}"),
-                true,
-                Some(request_id),
-                HttpFlow::ResolveSeason {
-                    request_id,
-                    source_id: source_id.into(),
-                    requested_entry_id,
-                    target_ep: Some(ep_id),
-                    variant,
-                },
-                host,
-            ),
-            BiliTarget::Season(season_id) => self.start_http(
-                state,
-                "GET",
-                format!("https://api.bilibili.com/pgc/view/web/season?season_id={season_id}"),
-                true,
-                Some(request_id),
-                HttpFlow::ResolveSeason {
-                    request_id,
-                    source_id: source_id.into(),
-                    requested_entry_id,
-                    target_ep: None,
-                    variant,
-                },
-                host,
-            ),
-            BiliTarget::LiveRoom(room_id) => self.start_http(
-                state,
-                "GET",
-                format!(
-                    "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id={room_id}&protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=web"
-                ),
-                true,
-                Some(request_id),
-                HttpFlow::ResolveLivePlay {
-                    request_id,
-                    room_id,
-                    source_id: source_id.into(),
-                    variant,
-                },
-                host,
-            ),
-            BiliTarget::ShortUrl(short) => self.start_http(
-                state,
-                "GET",
-                short,
-                false,
-                Some(request_id),
-                HttpFlow::ShortRedirect {
-                    request_id,
-                    source_id: source_id.into(),
-                    variant,
-                },
-                host,
-            ),
-        };
-        if let Err(e) = res {
-            vec![HostCommand::SourceError {
-                request_id,
-                message: format!("无法提交解析任务：{}", error_message(e)),
-            }]
-        } else {
-            Vec::new()
+        match target {
+            BiliTarget::Bvid { bvid, cid, page } => {
+                if let Some(cached) = self.lookup_view_json(&bvid)
+                    && let Ok(meta) = playback::parse_ugc_view(&cached, cid, page, source_id)
+                {
+                    return self.request_vod_playurl(
+                        state,
+                        request_id,
+                        requested_entry_id,
+                        meta,
+                        variant,
+                        false,
+                        host,
+                        now_secs,
+                    );
+                }
+                let prefetched_cid =
+                    cid.or_else(|| (page <= 1).then(|| self.lookup_bvid_cid(&bvid)).flatten());
+                let res = self.start_http(
+                    state,
+                    "GET",
+                    format!(
+                        "https://api.bilibili.com/x/web-interface/view?bvid={}",
+                        wbi::encode_query_component(&bvid)
+                    ),
+                    true,
+                    Some(request_id),
+                    HttpFlow::ResolveView {
+                        request_id,
+                        source_id: source_id.into(),
+                        requested_entry_id: requested_entry_id.clone(),
+                        cid,
+                        page,
+                        variant: variant.clone(),
+                    },
+                    host,
+                );
+                if let Err(e) = res {
+                    return vec![HostCommand::SourceError {
+                        request_id,
+                        message: format!("无法提交解析任务：{}", error_message(e)),
+                    }];
+                }
+                if let (Some(kcid), Some(mixin)) = (prefetched_cid, self.wbi.mixin())
+                    && now_secs > 0
+                    && state.http_jobs.len() < 5
+                {
+                    let params = vec![
+                        ("cid", kcid.to_string()),
+                        ("qn", self.prefs.preferred_qn.to_string()),
+                        ("fnval", "4048".into()),
+                        ("fnver", "0".into()),
+                        ("fourk", "1".into()),
+                        ("bvid", bvid.clone()),
+                    ];
+                    let query = wbi::sign_wbi_query(&params, &mixin, now_secs);
+                    let url = format!("https://api.bilibili.com/x/player/wbi/playurl?{query}");
+                    if self
+                        .start_http(
+                            state,
+                            "GET",
+                            url,
+                            true,
+                            Some(request_id),
+                            HttpFlow::ResolveParallelPlay {
+                                request_id,
+                                cid: kcid,
+                                used_mixin: Some(mixin),
+                            },
+                            host,
+                        )
+                        .is_ok()
+                    {
+                        state.parallel_resolves.insert(
+                            request_id,
+                            ParallelResolve {
+                                requested_entry_id,
+                                prefetched_cid: kcid,
+                                variant,
+                                meta: None,
+                                play_json: None,
+                                play_in_flight: true,
+                                play_needs_wbi_retry: false,
+                            },
+                        );
+                    }
+                }
+                Vec::new()
+            }
+            BiliTarget::Aid { aid, cid, page } => {
+                let res = self.start_http(
+                    state,
+                    "GET",
+                    format!("https://api.bilibili.com/x/web-interface/view?aid={aid}"),
+                    true,
+                    Some(request_id),
+                    HttpFlow::ResolveView {
+                        request_id,
+                        source_id: source_id.into(),
+                        requested_entry_id,
+                        cid,
+                        page,
+                        variant,
+                    },
+                    host,
+                );
+                if let Err(e) = res {
+                    vec![HostCommand::SourceError {
+                        request_id,
+                        message: format!("无法提交解析任务：{}", error_message(e)),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            BiliTarget::Episode(ep_id) => {
+                if let Some(cached) = self.lookup_season_by_ep(ep_id)
+                    && let Ok(meta) = playback::parse_pgc_season(&cached, Some(ep_id), source_id)
+                {
+                    return self.request_vod_playurl(
+                        state,
+                        request_id,
+                        requested_entry_id,
+                        meta,
+                        variant,
+                        false,
+                        host,
+                        now_secs,
+                    );
+                }
+                let res = self.start_http(
+                    state,
+                    "GET",
+                    format!("https://api.bilibili.com/pgc/view/web/season?ep_id={ep_id}"),
+                    true,
+                    Some(request_id),
+                    HttpFlow::ResolveSeason {
+                        request_id,
+                        source_id: source_id.into(),
+                        requested_entry_id,
+                        target_ep: Some(ep_id),
+                        variant,
+                    },
+                    host,
+                );
+                if let Err(e) = res {
+                    vec![HostCommand::SourceError {
+                        request_id,
+                        message: format!("无法提交解析任务：{}", error_message(e)),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            BiliTarget::Season(season_id) => {
+                if let Some(cached) = self.lookup_season_by_id(season_id)
+                    && let Ok(meta) = playback::parse_pgc_season(&cached, None, source_id)
+                {
+                    return self.request_vod_playurl(
+                        state,
+                        request_id,
+                        requested_entry_id,
+                        meta,
+                        variant,
+                        false,
+                        host,
+                        now_secs,
+                    );
+                }
+                let res = self.start_http(
+                    state,
+                    "GET",
+                    format!("https://api.bilibili.com/pgc/view/web/season?season_id={season_id}"),
+                    true,
+                    Some(request_id),
+                    HttpFlow::ResolveSeason {
+                        request_id,
+                        source_id: source_id.into(),
+                        requested_entry_id,
+                        target_ep: None,
+                        variant,
+                    },
+                    host,
+                );
+                if let Err(e) = res {
+                    vec![HostCommand::SourceError {
+                        request_id,
+                        message: format!("无法提交解析任务：{}", error_message(e)),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            BiliTarget::LiveRoom(room_id) => {
+                let res = self.start_http(
+                    state,
+                    "GET",
+                    format!(
+                        "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id={room_id}&protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=web"
+                    ),
+                    true,
+                    Some(request_id),
+                    HttpFlow::ResolveLivePlay {
+                        request_id,
+                        room_id,
+                        source_id: source_id.into(),
+                        variant,
+                    },
+                    host,
+                );
+                if let Err(e) = res {
+                    vec![HostCommand::SourceError {
+                        request_id,
+                        message: format!("无法提交解析任务：{}", error_message(e)),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            BiliTarget::ShortUrl(short) => {
+                let res = self.start_http(
+                    state,
+                    "GET",
+                    short,
+                    false,
+                    Some(request_id),
+                    HttpFlow::ShortRedirect {
+                        request_id,
+                        source_id: source_id.into(),
+                        variant,
+                    },
+                    host,
+                );
+                if let Err(e) = res {
+                    vec![HostCommand::SourceError {
+                        request_id,
+                        message: format!("无法提交解析任务：{}", error_message(e)),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 }

@@ -3,7 +3,7 @@
   "name": "哔哩哔哩 (BiliSail)",
   "version": "0.1.0",
   "author": "Iris Community",
-  "description": "参考 BiliSail 接口设计的哔哩哔哩 Wasm 插件：海报墙片库（推荐/热门/动态/番剧/直播/收藏/历史/搜索）、侧栏正在播放与分P选集、状态栏与工具栏快捷入口、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕转换、章节与实时弹幕。",
+  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：一体化三页侧栏（在看 / 发现 / 我的）、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
   "protocol": 2,
   "abi": 2,
   "entry": "plugin.wasm",
@@ -21,7 +21,7 @@
     "ui_modal",
     "net_http"
   ],
-  "subscribe_events": ["media_closed"],
+  "subscribe_events": ["media_ended", "media_closed", "workspace_changed"],
   "settings_command_id": "settings",
   "network": {
     "net_public": true,

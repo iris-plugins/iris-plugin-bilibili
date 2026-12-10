@@ -1,11 +1,11 @@
-//! The plugin-owned library modal (poster wall with tabs, filters and folder drill-down) and the
-//! now-playing card state shown in the sidebar, dock and toolbar.
+//! Sidebar browse state (three pages: 「在看 / 发现 / 我的」 with tabs, filters and folder
+//! drill-down) and the now-playing card state shown in the sidebar, dock and toolbar.
 //!
-//! The library reuses the catalog browse pipeline: requests go through
-//! [`BilibiliPlugin::begin_browse`] with a [`BrowseReply::Library`] ticket, so WBI signing,
-//! account epochs and the Nav replay stay in one place. A newer ticket silently retires older
-//! answers. Entry ids carry `:` (`ugc:BV…`, `ss:…`, `fav:…`), which action ids may not, so
-//! poster actions address entries by list generation and index instead.
+//! Browsing reuses the catalog pipeline: requests go through [`BilibiliPlugin::begin_browse`]
+//! with a [`BrowseReply::Library`] ticket, so WBI signing, account epochs and the Nav replay
+//! stay in one place. A newer ticket silently retires older answers. Entry ids carry `:`
+//! (`ugc:BV…`, `ss:…`, `fav:…`), which action ids may not, so poster actions address entries by
+//! list generation and index instead.
 
 use crate::{BilibiliPlugin, BrowseReply, WindowState, playback::VideoMeta, ui, wbi};
 use iris_plugin_sdk::{
@@ -20,13 +20,21 @@ use iris_plugin_sdk::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const MODAL_LIBRARY: &str = "bili.library";
 pub(crate) const MODAL_LOGIN: &str = "bili.login";
 pub(crate) const MODAL_SETTINGS: &str = "bili.settings";
-/// Posters kept per list; "加载更多" stops offering more beyond this.
-pub(crate) const MAX_LIBRARY_ENTRIES: usize = 120;
+/// Most posters kept per sidebar grid; "加载更多" stops offering more beyond this.
+pub(crate) const MAX_SIDEBAR_ENTRIES: usize = 60;
 /// Resolved-but-not-yet-opened media remembered per window.
 const MAX_PENDING_NOW_PLAYING: usize = 4;
+
+/// Top-level page inside the Bilibili sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SidebarPage {
+    #[default]
+    Watching,
+    Discover,
+    Mine,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LibTab {
@@ -42,6 +50,13 @@ pub(crate) enum LibTab {
 }
 
 impl LibTab {
+    pub(crate) const DISCOVER_TABS: [LibTab; 4] = [
+        LibTab::Recommend,
+        LibTab::Popular,
+        LibTab::Bangumi,
+        LibTab::Live,
+    ];
+
     pub(crate) const ALL: [LibTab; 8] = [
         LibTab::Recommend,
         LibTab::Popular,
@@ -74,7 +89,7 @@ impl LibTab {
             Self::Bangumi => "番剧",
             Self::Live => "直播",
             Self::Favorites => "收藏",
-            Self::History => "历史",
+            Self::History => "云端历史",
             Self::Search => "搜索",
         }
     }
@@ -91,6 +106,10 @@ impl LibTab {
         matches!(self, Self::Dynamic | Self::Favorites | Self::History)
     }
 
+    pub(crate) fn is_mine(self) -> bool {
+        matches!(self, Self::Dynamic | Self::Favorites | Self::History)
+    }
+
     fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|t| t.key() == key)
     }
@@ -102,16 +121,23 @@ pub(crate) struct Crumb {
     pub title: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct LibraryView {
-    pub open: bool,
+    pub page: SidebarPage,
     pub tab: LibTab,
+    /// Last active tab under 「发现」 so switching back from 「我的」 restores it.
+    pub discover_tab: LibTab,
+    /// When `true`, 「我的」 shows local persisted watch history instead of a cloud feed.
+    pub mine_local: bool,
     /// Filter selections for the current tab (and folder level).
     pub filters: BTreeMap<String, String>,
     /// Drill-down stack: seasons (`ss:`) and favorite folders (`fav:`).
     pub folders: Vec<Crumb>,
     pub query: String,
     pub entries: Vec<SourceEntry>,
+    /// Cached recommend cards shown on the idle 「在看」 page even after visiting other tabs.
+    pub home_preview: Vec<SourceEntry>,
+    pub home_preview_gen: u64,
     pub page_filters: Vec<SourceFilter>,
     pub next_page: Option<String>,
     pub loading: bool,
@@ -124,6 +150,32 @@ pub(crate) struct LibraryView {
     pub list_gen: u64,
     /// Bumped per request; only the latest answer is applied.
     pub ticket: u64,
+}
+
+impl Default for LibraryView {
+    fn default() -> Self {
+        Self {
+            page: SidebarPage::Watching,
+            tab: LibTab::Recommend,
+            discover_tab: LibTab::Recommend,
+            mine_local: true,
+            filters: BTreeMap::new(),
+            folders: Vec::new(),
+            query: String::new(),
+            entries: Vec::new(),
+            home_preview: Vec::new(),
+            home_preview_gen: 0,
+            page_filters: Vec::new(),
+            next_page: None,
+            loading: false,
+            appending: false,
+            loaded: false,
+            error: None,
+            auth_hint: None,
+            list_gen: 0,
+            ticket: 0,
+        }
+    }
 }
 
 impl LibraryView {
@@ -145,7 +197,6 @@ impl LibraryView {
         self.ticket
     }
 
-    /// Applies a browse answer if it belongs to the latest request.
     /// Applies the page if it answers the latest request; returns whether it did.
     pub(crate) fn receive(&mut self, ticket: u64, page: SourcePage) -> bool {
         if ticket != self.ticket || !self.loading {
@@ -166,16 +217,20 @@ impl LibraryView {
         }
         let mut seen: BTreeSet<String> = self.entries.iter().map(|e| e.id.clone()).collect();
         for entry in page.entries {
-            if self.entries.len() >= MAX_LIBRARY_ENTRIES {
+            if self.entries.len() >= MAX_SIDEBAR_ENTRIES {
                 break;
             }
             if seen.insert(entry.id.clone()) {
                 self.entries.push(entry);
             }
         }
+        if self.tab == LibTab::Recommend && self.folders.is_empty() && !self.entries.is_empty() {
+            self.home_preview = self.entries.iter().take(6).cloned().collect();
+            self.home_preview_gen = self.home_preview_gen.wrapping_add(1);
+        }
         self.next_page = page
             .next_page
-            .filter(|_| self.entries.len() < MAX_LIBRARY_ENTRIES);
+            .filter(|_| self.entries.len() < MAX_SIDEBAR_ENTRIES);
         true
     }
 
@@ -196,6 +251,7 @@ impl LibraryView {
         self.folders.clear();
         self.filters.clear();
         self.entries.clear();
+        self.home_preview.clear();
         self.page_filters.clear();
         self.next_page = None;
         self.loading = false;
@@ -207,6 +263,11 @@ impl LibraryView {
 
     fn switch_to(&mut self, tab: LibTab) {
         self.tab = tab;
+        if tab.is_mine() {
+            self.mine_local = false;
+        } else {
+            self.discover_tab = tab;
+        }
         self.folders.clear();
         self.filters.clear();
         self.page_filters.clear();
@@ -232,10 +293,21 @@ pub(crate) struct NowPlaying {
     /// Index of the playing entry in `playlist`.
     pub current: Option<usize>,
     pub cid: Option<u64>,
+    pub aid: u64,
+    /// Stable deduplication key (`BV…`, `ep:…`, or `av…`).
+    pub key: String,
+    /// Playable entry ID (`ugc:BV…:cid`, `BV…`, `ep:…`).
+    pub entry_id: String,
     pub is_live: bool,
     pub is_pgc: bool,
     /// Distinguishes episode-list actions of one card from the next.
     pub serial: u64,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub paused: bool,
+    pub opened: bool,
+    pub saved_position_secs: Option<u64>,
+    pub last_heartbeat_secs: Option<u64>,
 }
 
 impl NowPlaying {
@@ -247,6 +319,15 @@ impl NowPlaying {
                 || (!meta.bvid.is_empty() && p.entry_id == meta.bvid)
                 || ep_key.as_deref() == Some(p.entry_id.as_str())
         });
+        let key = if let Some(ep) = meta.ep_id {
+            format!("ep:{ep}")
+        } else if !meta.bvid.is_empty() {
+            meta.bvid.clone()
+        } else if meta.aid > 0 {
+            format!("av{}", meta.aid)
+        } else {
+            meta.entry_id.clone()
+        };
         Self {
             title: meta.title.clone(),
             series_title: meta.series_title.clone(),
@@ -257,9 +338,18 @@ impl NowPlaying {
             playlist: meta.playlist.clone(),
             current,
             cid: Some(meta.cid),
+            aid: meta.aid,
+            key,
+            entry_id: meta.entry_id.clone(),
             is_live: false,
             is_pgc: meta.ep_id.is_some(),
             serial: 0,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            paused: false,
+            opened: false,
+            saved_position_secs: None,
+            last_heartbeat_secs: None,
         }
     }
 
@@ -320,27 +410,13 @@ fn open_entry(source_id: &str, entry_id: &str, title: &str) -> HostCommand {
     }
 }
 
-fn close_library() -> HostCommand {
-    HostCommand::CloseModal {
-        id: Some(MODAL_LIBRARY.to_owned()),
-    }
-}
-
 impl BilibiliPlugin {
-    /// Re-renders the library modal if it is open.
+    /// Re-renders the sidebar (and dock/toolbar) in place.
     pub(crate) fn library_refresh(&self, state: &WindowState) -> Vec<HostCommand> {
-        if !state.library.open {
-            return Vec::new();
-        }
-        vec![HostCommand::OpenModal {
-            modal: Box::new(ui::build_library_modal(
-                &state.library,
-                self.session.is_authenticated(),
-            )),
-        }]
+        self.sync_ui(state)
     }
 
-    /// Requests the current view (or its next page) and re-renders.
+    /// Requests the current feed (or its next page) and refreshes the sidebar.
     pub(crate) fn library_load(
         &self,
         state: &mut WindowState,
@@ -392,19 +468,43 @@ impl BilibiliPlugin {
         cmds
     }
 
-    /// Opens the library, loading the current view the first time.
-    pub(crate) fn library_open(
+    /// Switches sidebar to 「发现」 and ensures its active feed is loaded.
+    pub(crate) fn open_discover(
+        &self,
+        state: &mut WindowState,
+        focus: bool,
+        host: &mut impl Host,
+        now_secs: u64,
+    ) -> Vec<HostCommand> {
+        state.library.page = SidebarPage::Discover;
+        let need_switch = state.library.tab.is_mine();
+        if need_switch {
+            let target = state.library.discover_tab;
+            state.library.switch_to(target);
+        }
+        let mut cmds = if need_switch || (!state.library.loaded && !state.library.loading) {
+            self.library_load(state, false, host, now_secs)
+        } else {
+            self.library_refresh(state)
+        };
+        if focus {
+            cmds.push(Self::focus_sidebar());
+        }
+        cmds
+    }
+
+    /// Loads the recommend feed into the sidebar when the sidebar opens idle for the first time.
+    pub(crate) fn ensure_home_preview_loaded(
         &self,
         state: &mut WindowState,
         host: &mut impl Host,
         now_secs: u64,
     ) -> Vec<HostCommand> {
-        state.library.open = true;
-        if !state.library.loaded && !state.library.loading {
-            self.library_load(state, false, host, now_secs)
-        } else {
-            self.library_refresh(state)
+        if state.library.loaded || state.library.loading || !state.library.home_preview.is_empty() {
+            return Vec::new();
         }
+        state.library.switch_to(LibTab::Recommend);
+        self.library_load(state, false, host, now_secs)
     }
 
     pub(crate) fn library_search(
@@ -415,32 +515,91 @@ impl BilibiliPlugin {
         now_secs: u64,
     ) -> Vec<HostCommand> {
         let query = ui::sanitize_single_line(query, 128);
+        state.library.page = SidebarPage::Discover;
         if state.library.tab != LibTab::Search {
             state.library.switch_to(LibTab::Search);
         } else {
             state.library.folders.clear();
         }
         state.library.query = query;
-        state.library.open = true;
-        self.library_load(state, false, host, now_secs)
+        let mut cmds = self.library_load(state, false, host, now_secs);
+        cmds.push(Self::focus_sidebar());
+        cmds
     }
 
-    /// Handles `library` and `lib.*` actions; `None` when `id` is not a library action.
+    /// Handles `library`, `page.*`, `mine.*`, `hist.*`, and `lib.*` actions.
     pub(crate) fn library_action(
-        &self,
+        &mut self,
         state: &mut WindowState,
         id: &str,
         host: &mut impl Host,
         now_secs: u64,
     ) -> Option<Vec<HostCommand>> {
-        if id == "library" {
-            return Some(self.library_open(state, host, now_secs));
+        match id {
+            "library" => return Some(self.open_discover(state, true, host, now_secs)),
+            "page.watching" => {
+                state.library.page = SidebarPage::Watching;
+                let mut cmds = self.ensure_home_preview_loaded(state, host, now_secs);
+                if cmds.is_empty() {
+                    cmds = self.library_refresh(state);
+                }
+                return Some(cmds);
+            }
+            "page.discover" => return Some(self.open_discover(state, false, host, now_secs)),
+            "page.mine" => {
+                state.library.page = SidebarPage::Mine;
+                if state.library.mine_local {
+                    return Some(self.library_refresh(state));
+                }
+                if !state.library.tab.is_mine() {
+                    state.library.switch_to(LibTab::Favorites);
+                }
+                return Some(self.library_load(state, false, host, now_secs));
+            }
+            "mine.local" => {
+                state.library.page = SidebarPage::Mine;
+                state.library.mine_local = true;
+                state.library.folders.clear();
+                return Some(self.library_refresh(state));
+            }
+            "hist.clear" => {
+                self.prefs.history.clear();
+                self.persist_prefs(host);
+                let mut cmds = self.library_refresh(state);
+                cmds.push(ui::toast("已清空本机观看记录"));
+                return Some(cmds);
+            }
+            _ => {}
+        }
+        if let Some(idx_str) = id.strip_prefix("hist.open.") {
+            let idx = idx_str.parse::<usize>().ok()?;
+            let entry = self.prefs.history.get(idx)?.clone();
+            state.library.page = SidebarPage::Watching;
+            let mut cmds = vec![open_entry("history", &entry.entry_id, &entry.title)];
+            cmds.extend(self.library_refresh(state));
+            return Some(cmds);
+        }
+        if let Some(pair) = id.strip_prefix("home.open.") {
+            let (generation, idx) = pair.split_once('.')?;
+            if generation.parse::<u64>().ok()? != state.library.home_preview_gen {
+                return Some(Vec::new());
+            }
+            let entry = state
+                .library
+                .home_preview
+                .get(idx.parse::<usize>().ok()?)?
+                .clone();
+            return Some(self.library_open_entry(state, &entry, "recommend", host, now_secs));
         }
         let rest = id.strip_prefix("lib.")?;
         let cmds = if let Some(key) = rest.strip_prefix("tab.") {
             let tab = LibTab::from_key(key)?;
+            state.library.page = if tab.is_mine() {
+                SidebarPage::Mine
+            } else {
+                SidebarPage::Discover
+            };
             state.library.switch_to(tab);
-            state.library.open = true;
             self.library_load(state, false, host, now_secs)
         } else if let Some(pair) = rest.strip_prefix("f.") {
             let (fi, oi) = pair.split_once('.')?;
@@ -459,7 +618,8 @@ impl BilibiliPlugin {
                 .entries
                 .get(idx.parse::<usize>().ok()?)?
                 .clone();
-            self.library_open_entry(state, &entry, host, now_secs)
+            let source_id = state.library.tab.source_id().to_owned();
+            self.library_open_entry(state, &entry, &source_id, host, now_secs)
         } else {
             match rest {
                 "back" => {
@@ -469,13 +629,23 @@ impl BilibiliPlugin {
                 }
                 "more" => self.library_load(state, true, host, now_secs),
                 "reload" => self.library_load(state, false, host, now_secs),
+                "home.refresh" => {
+                    state.library.switch_to(LibTab::Recommend);
+                    self.library_load(state, false, host, now_secs)
+                }
+                "search.clear" => {
+                    state.library.query.clear();
+                    state.library.page = SidebarPage::Discover;
+                    state.library.switch_to(LibTab::Recommend);
+                    self.library_load(state, false, host, now_secs)
+                }
                 "playall" => {
                     let crumb = state.library.folder()?.clone();
-                    state.library.open = false;
-                    vec![
-                        open_entry(state.library.tab.source_id(), &crumb.id, &crumb.title),
-                        close_library(),
-                    ]
+                    let source_id = state.library.tab.source_id().to_owned();
+                    state.library.page = SidebarPage::Watching;
+                    let mut cmds = vec![open_entry(&source_id, &crumb.id, &crumb.title)];
+                    cmds.extend(self.library_refresh(state));
+                    cmds
                 }
                 _ => return None,
             }
@@ -487,6 +657,7 @@ impl BilibiliPlugin {
         &self,
         state: &mut WindowState,
         entry: &SourceEntry,
+        source_id: &str,
         host: &mut impl Host,
         now_secs: u64,
     ) -> Vec<HostCommand> {
@@ -504,16 +675,15 @@ impl BilibiliPlugin {
             return self.library_load(state, false, host, now_secs);
         }
         // Videos, live rooms and multi-part videos (`ugc:BV…` starts at P1 with every part
-        // in the playlist) play right away.
-        state.library.open = false;
-        vec![
-            open_entry(state.library.tab.source_id(), &entry.id, &entry.name),
-            close_library(),
-        ]
+        // in the playlist) play right away and switch the sidebar to 「在看」.
+        state.library.page = SidebarPage::Watching;
+        let mut cmds = vec![open_entry(source_id, &entry.id, &entry.name)];
+        cmds.extend(self.library_refresh(state));
+        cmds
     }
 
     /// The sidebar input: a recognizable BV / av / ep / ss / live / link plays directly,
-    /// anything else searches the library.
+    /// anything else searches right inside the sidebar's 「发现」 page.
     pub(crate) fn quick_open(
         &self,
         state: &mut WindowState,
@@ -523,10 +693,13 @@ impl BilibiliPlugin {
     ) -> Vec<HostCommand> {
         let raw = raw.trim();
         if raw.is_empty() {
-            return self.library_open(state, host, now_secs);
+            return self.open_discover(state, true, host, now_secs);
         }
         if wbi::parse_target(raw).is_some() {
-            return vec![open_entry("recommend", raw, raw), ui::toast("正在解析…")];
+            state.library.page = SidebarPage::Watching;
+            let mut cmds = vec![open_entry("recommend", raw, raw), ui::toast("正在解析…")];
+            cmds.extend(self.library_refresh(state));
+            return cmds;
         }
         self.library_search(state, raw, host, now_secs)
     }

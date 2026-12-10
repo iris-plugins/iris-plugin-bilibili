@@ -1,6 +1,7 @@
-//! Library modal, now-playing card, dock and toolbar of the redesigned UI.
+//! Three-page sidebar navigation, now-playing card, progress resume, fast resolve, dock and toolbar.
 
 use super::*;
+use crate::library::SidebarPage;
 use iris_plugin_sdk::api::{PluginModal, SidebarPanel, Widget, is_valid_id};
 
 const NOW: u64 = 1_700_000_000_000;
@@ -92,17 +93,18 @@ fn check_sidebar(panel: &SidebarPanel) {
     }
 }
 
-fn library_modal(cmds: &[HostCommand]) -> Option<&PluginModal> {
+fn sidebar(cmds: &[HostCommand]) -> Option<&SidebarPanel> {
     cmds.iter().rev().find_map(|c| match c {
-        HostCommand::OpenModal { modal } if modal.id == "bili.library" => Some(&**modal),
+        HostCommand::SetSidebar { panel: Some(p) } => Some(&**p),
         _ => None,
     })
 }
 
-fn poster_actions(modal: &PluginModal) -> Vec<String> {
-    modal
-        .widgets
+fn sidebar_poster_actions(panel: &SidebarPanel) -> Vec<String> {
+    panel
+        .sections
         .iter()
+        .flat_map(|s| s.widgets.iter())
         .filter_map(|w| match w {
             Widget::Row { children, .. } => Some(children),
             _ => None,
@@ -112,26 +114,32 @@ fn poster_actions(modal: &PluginModal) -> Vec<String> {
             Widget::Image { action_id, .. } => action_id.clone(),
             _ => None,
         })
-        .filter(|a| a.starts_with("lib.open."))
+        .filter(|a| a.starts_with("lib.open.") || a.starts_with("home.open."))
         .collect()
 }
 
 fn popular_page() -> Vec<u8> {
     json_body(json!({"code":0,"data":{"no_more":false,"list":[
-        {"bvid":"BV1aa411c7aa","title":"单P视频","owner":{"name":"UP甲"},"stat":{"view":12345},"videos":1,"duration":95,"pic":"https://i0.hdslb.com/bfs/archive/a.jpg"},
-        {"bvid":"BV1bb411c7bb","title":"三P合集","owner":{"name":"UP乙"},"stat":{"view":9},"videos":3,"duration":600,"pic":"http://i0.hdslb.com/bfs/archive/b.jpg"}
+        {"bvid":"BV1aa411c7aa","cid":101,"title":"单P视频","owner":{"name":"UP甲"},"stat":{"view":12345},"videos":1,"duration":95,"pic":"https://i0.hdslb.com/bfs/archive/a.jpg"},
+        {"bvid":"BV1bb411c7bb","cid":201,"title":"三P合集","owner":{"name":"UP乙"},"stat":{"view":9},"videos":3,"duration":600,"pic":"http://i0.hdslb.com/bfs/archive/b.jpg"}
     ]}}))
 }
 
 #[test]
-fn library_tabs_posters_drill_down_and_play() {
+fn sidebar_tabs_posters_drill_down_and_play_without_modal() {
     let mut plugin = BilibiliPlugin::default();
     let mut host = MockHost::default();
 
-    // Popular needs no WBI key, so the first tab click goes straight to the network.
+    // Popular needs no WBI key, so clicking the tab updates the sidebar directly (no modal).
     let cmds = act(&mut plugin, &mut host, "lib.tab.popular");
-    let modal = library_modal(&cmds).expect("library opens with a loading state");
-    check_modal(modal);
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, HostCommand::OpenModal { .. }))
+    );
+    let panel = sidebar(&cmds).expect("sidebar updates with loading state");
+    check_sidebar(panel);
+    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Discover);
     let (op, task) = host.pop();
     let Task::HttpStart { url, .. } = task else {
         panic!("expected HttpStart");
@@ -139,35 +147,34 @@ fn library_tabs_posters_drill_down_and_play() {
     assert!(url.contains("/x/web-interface/popular"));
 
     let cmds = feed_http(&mut plugin, &mut host, op, 200, vec![], &popular_page());
-    let modal = library_modal(&cmds).expect("library re-renders with posters");
-    check_modal(modal);
-    assert!(modal.hide_footer);
-    let actions = poster_actions(modal);
+    let panel = sidebar(&cmds).expect("sidebar re-renders with posters");
+    check_sidebar(panel);
+    let actions = sidebar_poster_actions(panel);
     assert_eq!(actions.len(), 2);
     let lib = &plugin.windows[&Id(1)].library;
     assert_eq!(actions[0], format!("lib.open.{}.0", lib.list_gen));
     assert!(lib.next_page.is_some());
-    // The popular page offers its ranking filter as pills.
-    assert!(modal.widgets.iter().any(|w| matches!(
+    // CID hints harvested from the browse response for parallel resolve later.
+    assert_eq!(plugin.lookup_bvid_cid("BV1aa411c7aa"), Some(101));
+    assert_eq!(plugin.lookup_bvid_cid("BV1bb411c7bb"), Some(201));
+    // The popular page offers its ranking filter as pills inside the sidebar.
+    assert!(panel.sections.iter().any(|s| {
+        s.widgets.iter().any(|w| matches!(
         w,
         Widget::ButtonGroup { buttons } if buttons.iter().any(|b| b.action_id == "lib.f.0.1")
-    )));
+    ))
+    }));
 
-    // A multi-part video plays from P1 right away and closes the library.
+    // A multi-part video plays from P1 right away and switches the sidebar to 「在看」.
     let cmds = act(&mut plugin, &mut host, &actions[1]);
     assert!(cmds.iter().any(|c| matches!(
         c,
         HostCommand::OpenSourceEntry { source_id, entry_id, .. }
             if source_id == "popular" && entry_id == "ugc:BV1bb411c7bb"
     )));
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, HostCommand::CloseModal { id: Some(id) } if id == "bili.library"))
-    );
-    assert!(!plugin.windows[&Id(1)].library.open);
+    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Watching);
 
     // An older answer is ignored once another tab was requested.
-    act(&mut plugin, &mut host, "library");
     act(&mut plugin, &mut host, "lib.tab.popular");
     let (stale_op, _) = host.pop();
     act(&mut plugin, &mut host, "lib.tab.bangumi");
@@ -184,10 +191,10 @@ fn library_tabs_posters_drill_down_and_play() {
         vec![],
         &popular_page(),
     );
-    assert!(library_modal(&cmds).is_none());
+    assert!(sidebar(&cmds).is_none());
     assert!(plugin.windows[&Id(1)].library.entries.is_empty());
 
-    // Seasons drill in instead of playing.
+    // Seasons drill in inside the sidebar instead of playing.
     let cmds = feed_http(
         &mut plugin,
         &mut host,
@@ -198,13 +205,13 @@ fn library_tabs_posters_drill_down_and_play() {
             {"season_id":33,"title":"某番剧","cover":"https://i0.hdslb.com/bfs/bangumi/c.jpg","index_show":"全12话"}
         ]}})),
     );
-    let modal = library_modal(&cmds).unwrap();
-    check_modal(modal);
-    let actions = poster_actions(modal);
+    let panel = sidebar(&cmds).unwrap();
+    check_sidebar(panel);
+    let actions = sidebar_poster_actions(panel);
     assert_eq!(actions.len(), 1);
     let cmds = act(&mut plugin, &mut host, &actions[0]);
-    let modal = library_modal(&cmds).unwrap();
-    check_modal(modal);
+    let panel = sidebar(&cmds).unwrap();
+    check_sidebar(panel);
     let lib = &plugin.windows[&Id(1)].library;
     assert_eq!(lib.folders.len(), 1);
     assert_eq!(lib.folders[0].id, "ss:33");
@@ -219,25 +226,43 @@ fn library_tabs_posters_drill_down_and_play() {
         c,
         HostCommand::OpenSourceEntry { entry_id, .. } if entry_id == "ss:33"
     )));
-    act(&mut plugin, &mut host, "library");
+    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Watching);
+    act(&mut plugin, &mut host, "page.discover");
     act(&mut plugin, &mut host, "lib.back");
     assert!(plugin.windows[&Id(1)].library.folders.is_empty());
 
-    // Login-only tabs show a nudge without hitting the network.
+    // Switching to 「我的」 defaults to local watch history without hitting the network.
     let before = host.tasks.len();
+    let cmds = act(&mut plugin, &mut host, "page.mine");
+    assert_eq!(host.tasks.len(), before);
+    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Mine);
+    assert!(plugin.windows[&Id(1)].library.mine_local);
+    let panel = sidebar(&cmds).unwrap();
+    check_sidebar(panel);
+
+    // Login-only tabs on 「我的」 show a login nudge without hitting the network or duplicating the login button.
     let cmds = act(&mut plugin, &mut host, "lib.tab.favorites");
     assert_eq!(host.tasks.len(), before);
-    let modal = library_modal(&cmds).unwrap();
-    assert!(
-        modal
-            .widgets
-            .iter()
-            .any(|w| matches!(w, Widget::Button { action_id, .. } if action_id == "login"))
-    );
+    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Mine);
+    assert!(!plugin.windows[&Id(1)].library.mine_local);
+    let panel = sidebar(&cmds).unwrap();
+    check_sidebar(panel);
+    assert!(panel.sections.iter().any(|s| {
+        s.widgets.iter().any(|w| match w {
+            Widget::Button { action_id, .. } => action_id == "login",
+            Widget::ButtonGroup { buttons } => buttons.iter().any(|b| b.action_id == "login"),
+            _ => false,
+        })
+    }));
+    assert!(panel.sections.iter().any(|s| {
+        s.widgets.iter().any(
+            |w| matches!(w, Widget::Label { text, .. } if text.contains("登录后可查看你的收藏")),
+        )
+    }));
 }
 
 #[test]
-fn search_input_plays_targets_and_searches_text() {
+fn search_input_plays_targets_searches_in_sidebar_and_clears() {
     let mut plugin = BilibiliPlugin::default();
     let mut host = MockHost::default();
 
@@ -247,30 +272,30 @@ fn search_input_plays_targets_and_searches_text() {
         HostCommand::OpenSourceEntry { source_id, entry_id, .. }
             if source_id == "recommend" && entry_id == "BV1aa411c7aa"
     )));
+    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Watching);
     assert!(host.tasks.is_empty());
 
     let cmds = act_value(&mut plugin, &mut host, "quick_open", Some("原神"));
-    let modal = library_modal(&cmds).unwrap();
-    check_modal(modal);
-    assert_eq!(modal.submit_label.as_deref(), Some("搜索"));
-    let lib = &plugin.windows[&Id(1)].library;
-    assert!(lib.open && lib.loading);
-    assert_eq!(lib.query, "原神");
-
-    let cmds = plugin
-        .event(
-            win(HostEvent::ModalSubmit {
-                id: "bili.library".into(),
-                values: BTreeMap::from([("q".to_owned(), "https://b23.tv/abc123".to_owned())]),
-            }),
-            &mut host,
-            NOW,
-        )
-        .unwrap();
+    let panel = sidebar(&cmds).unwrap();
+    check_sidebar(panel);
     assert!(cmds.iter().any(|c| matches!(
         c,
-        HostCommand::OpenSourceEntry { entry_id, .. } if entry_id == "https://b23.tv/abc123"
+        HostCommand::FocusSidebar {
+            open: Some(true),
+            mode: Some(iris_plugin_sdk::api::SidebarTab::Plugins),
+        }
     )));
+    let lib = &plugin.windows[&Id(1)].library;
+    assert_eq!(lib.page, SidebarPage::Discover);
+    assert!(lib.loading);
+    assert_eq!(lib.query, "原神");
+
+    // Clearing search returns to Discover / Recommend.
+    let _ = act(&mut plugin, &mut host, "lib.search.clear");
+    let lib = &plugin.windows[&Id(1)].library;
+    assert_eq!(lib.page, SidebarPage::Discover);
+    assert_eq!(lib.tab, crate::library::LibTab::Recommend);
+    assert!(lib.query.is_empty());
 }
 
 #[test]
@@ -318,12 +343,14 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
         play_op,
         200,
         vec![],
-        br#"{"code":0,"data":{"dash":{"duration":120,"video":[{"id":80,"codecid":12,"codecs":"hev1.1.6.L120.90","bandwidth":2000000,"width":1920,"height":1080,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/v.m4s","SegmentBase":{"Initialization":"0-999","indexRange":"1000-1499"}}],"audio":[{"id":30280,"codecs":"mp4a.40.2","bandwidth":192000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/a.m4s","SegmentBase":{"Initialization":"0-599","indexRange":"600-999"}}]}}}"#,
+        br#"{"code":0,"data":{"dash":{"duration":120,"video":[{"id":80,"codecid":12,"codecs":"hev1.1.6.L120.90","bandwidth":2000000,"width":1920,"height":1080,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/v.m4s","SegmentBase":{"Initialization":"0-999","indexRange":"1000-1499"}}],"audio":[{"id":30280,"codecs":"mp4a.40.2","bandwidth":192000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/a.m4s","SegmentBase":{"Initialization":"0-599","indexRange":"600-999"}},{"id":30232,"codecs":"mp4a.40.2","bandwidth":128000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/a128.m4s"},{"id":30216,"codecs":"mp4a.40.2","bandwidth":64000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/a64.m4s"}]}}}"#,
     );
-    assert!(matches!(
-        resolved.as_slice(),
-        [HostCommand::ResolveStream { .. }]
-    ));
+    let [HostCommand::ResolveStream { media, .. }] = resolved.as_slice() else {
+        panic!("expected ResolveStream");
+    };
+    // Lower-bitrate AAC duplicates are omitted so the host only probes 1 audio track.
+    assert_eq!(media.stream.audio_tracks.len(), 1);
+    assert_eq!(media.stream.audio_tracks[0].label, "192kbps AAC");
 
     let opened = plugin
         .event(
@@ -334,6 +361,7 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
                     uri: Some(
                         "iris-plugin://community.bilibili/popular/ugc%3ABV1uv411q7Mv%3A556".into(),
                     ),
+                    duration: 120.0,
                     ..Default::default()
                 },
             }),
@@ -346,16 +374,10 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
     assert_eq!(np.series_title, "三P教程");
     assert_eq!(np.owner, "UP丙");
 
-    let panel = opened
-        .iter()
-        .find_map(|c| match c {
-            HostCommand::SetSidebar { panel: Some(p) } => Some(p),
-            _ => None,
-        })
-        .expect("sidebar");
+    let panel = sidebar(&opened).expect("sidebar");
     check_sidebar(panel);
     let headings: Vec<_> = panel.sections.iter().map(|s| s.heading.as_str()).collect();
-    assert_eq!(headings, ["", "正在播放", "分P（3）", "账号"]);
+    assert_eq!(headings, ["", "正在播放", "分P（3）"]);
     let parts = &panel.sections[2].widgets;
     assert!(matches!(
         &parts[1],
@@ -405,13 +427,29 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
     // A card that has been replaced ignores its old list actions.
     assert!(act(&mut plugin, &mut host, "part.999.0").is_empty());
 
+    // Progress ticks save watch position and reopen resumes from it via cached view (1 HTTP call!).
+    plugin
+        .event(
+            win(HostEvent::Tick {
+                generation: Generation::default(),
+                position: 42.0,
+                duration: 120.0,
+                paused: false,
+            }),
+            &mut host,
+            NOW + 42_000,
+        )
+        .unwrap();
+    assert_eq!(plugin.prefs.history.len(), 1);
+    assert_eq!(plugin.prefs.history[0].position_secs, 42);
+
     let closed = plugin
         .event(
             win(HostEvent::MediaClosed {
                 generation: Generation::default(),
             }),
             &mut host,
-            NOW,
+            NOW + 43_000,
         )
         .unwrap();
     assert!(plugin.windows[&Id(1)].now_playing.is_none());
@@ -419,6 +457,106 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
         c,
         HostCommand::SetToolbar { buttons } if buttons.len() == 1
     )));
+    // Idle sidebar now shows 继续观看 with the saved timestamp.
+    let idle_panel = sidebar(&closed).expect("idle sidebar");
+    check_sidebar(idle_panel);
+    assert!(idle_panel.sections.iter().any(|s| s.heading == "继续观看"));
+
+    // Reopening the same part hits view_cache (skips /view HTTP) and sets start_position_secs=42.
+    host.tasks.clear();
+    plugin
+        .event(
+            win(HostEvent::SourceResolve {
+                request_id: Id(78),
+                source_id: "popular".into(),
+                folder_id: None,
+                entry_id: "ugc:BV1uv411q7Mv:556".into(),
+                variant: None,
+            }),
+            &mut host,
+            NOW + 44_000,
+        )
+        .unwrap();
+    let (play_op2, play_task2) = host.pop();
+    assert!(matches!(
+        play_task2,
+        Task::HttpStart { ref url, .. } if url.contains("/x/player/wbi/playurl")
+    ));
+    let resolved2 = feed_http(
+        &mut plugin,
+        &mut host,
+        play_op2,
+        200,
+        vec![],
+        br#"{"code":0,"data":{"dash":{"duration":120,"video":[{"id":80,"codecid":12,"codecs":"hev1.1.6.L120.90","bandwidth":2000000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/v.m4s"}],"audio":[{"id":30280,"bandwidth":192000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/a.m4s"}]}}}"#,
+    );
+    let [HostCommand::ResolveStream { media, .. }] = resolved2.as_slice() else {
+        panic!("expected ResolveStream");
+    };
+    assert_eq!(media.start_position_secs, Some(42.0));
+}
+
+#[test]
+fn parallel_view_and_playurl_fires_when_cid_is_known_and_wbi_is_warm() {
+    let mut plugin = BilibiliPlugin {
+        wbi: crate::auth::WbiKeys {
+            img_key: "7cd084941338484aae1ad9425b84077c".into(),
+            sub_key: "4932caff0ff746eab6f01bf08b70ac45".into(),
+            updated_secs: NOW / 1000,
+        },
+        ..BilibiliPlugin::default()
+    };
+    plugin.cache_bvid_cid("BV1par11c7aa", 9001);
+    let mut host = MockHost::default();
+
+    plugin
+        .event(
+            win(HostEvent::SourceResolve {
+                request_id: Id(90),
+                source_id: "recommend".into(),
+                folder_id: None,
+                entry_id: "BV1par11c7aa".into(),
+                variant: None,
+            }),
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    // Both /view AND /wbi/playurl are submitted immediately in parallel!
+    let (view_op, view_task) = host.pop();
+    let (play_op, play_task) = host.pop();
+    assert!(matches!(
+        view_task,
+        Task::HttpStart { ref url, .. } if url.contains("/x/web-interface/view")
+    ));
+    assert!(matches!(
+        play_task,
+        Task::HttpStart { ref url, .. } if url.contains("/x/player/wbi/playurl") && url.contains("cid=9001")
+    ));
+
+    // Even if playurl returns BEFORE view, ResolveStream fires immediately once view lands.
+    let early = feed_http(
+        &mut plugin,
+        &mut host,
+        play_op,
+        200,
+        vec![],
+        br#"{"code":0,"data":{"dash":{"duration":60,"video":[{"id":80,"codecid":12,"codecs":"hev1.1.6.L120.90","bandwidth":1500000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/v.m4s"}],"audio":[{"id":30280,"bandwidth":192000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/a.m4s"}]}}}"#,
+    );
+    assert!(early.is_empty());
+
+    let done = feed_http(
+        &mut plugin,
+        &mut host,
+        view_op,
+        200,
+        vec![],
+        r#"{"code":0,"data":{"bvid":"BV1par11c7aa","aid":500,"cid":9001,"title":"并行秒开测试","owner":{"name":"UP丁"},"pages":[{"cid":9001,"page":1,"part":"P1"}]}}"#.as_bytes(),
+    );
+    assert!(matches!(
+        done.as_slice(),
+        [HostCommand::ResolveStream { .. }]
+    ));
 }
 
 #[test]
@@ -487,12 +625,12 @@ fn manifest_declares_the_redesigned_entry_points() {
     manifest.validate().unwrap();
     assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.settings_command_id.as_deref(), Some("settings"));
-    assert!(
-        manifest
-            .subscribe_events
-            .iter()
-            .any(|e| e == "media_closed")
-    );
+    for ev in ["media_ended", "media_closed", "workspace_changed"] {
+        assert!(
+            manifest.subscribe_events.iter().any(|e| e == ev),
+            "missing subscribe_event {ev}"
+        );
+    }
     assert!(
         manifest
             .permissions

@@ -3,7 +3,7 @@
 use crate::{
     BilibiliPlugin, HttpFlow, WindowState,
     auth::StoredSession,
-    library::{MODAL_LIBRARY, MODAL_LOGIN, MODAL_SETTINGS},
+    library::{MODAL_LOGIN, MODAL_SETTINGS, SidebarPage},
     playback, ui, wbi,
 };
 use iris_plugin_sdk::{
@@ -106,7 +106,11 @@ impl BilibiliPlugin {
                 state.settings_open = true;
                 cmds.push(self.settings_modal());
             }
-            "focus_parts" => cmds.push(Self::focus_sidebar()),
+            "focus_parts" => {
+                state.library.page = SidebarPage::Watching;
+                cmds.extend(self.sync_ui(state));
+                cmds.push(Self::focus_sidebar());
+            }
             "toggle_danmaku" | "set_danmaku_enabled" => {
                 self.prefs.danmaku_enabled = match value.as_deref() {
                     Some("true") => true,
@@ -221,7 +225,7 @@ impl BilibiliPlugin {
         modal_id: &str,
         values: &BTreeMap<String, String>,
         host: &mut impl Host,
-        now_secs: u64,
+        _now_secs: u64,
     ) -> Result<Vec<HostCommand>, ErrorCode> {
         match modal_id {
             MODAL_SETTINGS => {
@@ -229,24 +233,6 @@ impl BilibiliPlugin {
                 Ok(vec![HostCommand::CloseModal {
                     id: Some(MODAL_SETTINGS.into()),
                 }])
-            }
-            MODAL_LIBRARY => {
-                let query = values.get("q").map(String::as_str).unwrap_or("").trim();
-                if wbi::parse_target(query).is_some() {
-                    state.library.open = false;
-                    return Ok(vec![
-                        HostCommand::OpenSourceEntry {
-                            source_id: "recommend".into(),
-                            entry_id: query.to_owned(),
-                            variant: None,
-                            title: None,
-                        },
-                        HostCommand::CloseModal {
-                            id: Some(MODAL_LIBRARY.into()),
-                        },
-                    ]);
-                }
-                Ok(self.library_search(state, query, host, now_secs))
             }
             MODAL_LOGIN => {
                 let raw = values.get("cookie").map(String::as_str).unwrap_or("");

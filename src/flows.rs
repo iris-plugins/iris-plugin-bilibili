@@ -249,7 +249,9 @@ impl BilibiliPlugin {
                 if !nav_pending_mid {
                     let _ = self.ensure_nav_in_flight(state, host);
                 }
-                if state.library.open {
+                if !state.library.mine_local
+                    || state.library.page == crate::library::SidebarPage::Discover
+                {
                     cmds.extend(self.library_load(state, false, host, now_secs));
                 }
                 cmds.extend(self.sync_ui(state));
@@ -416,21 +418,44 @@ impl BilibiliPlugin {
                 };
                 self.browse_failed(state, *reply, message)
             }
+            HttpFlow::ResolveParallelPlay { request_id, .. } => {
+                if let Some(pr) = state.parallel_resolves.get_mut(request_id) {
+                    pr.play_in_flight = false;
+                    if pr.meta.is_some() {
+                        state.parallel_resolves.remove(request_id);
+                        return vec![HostCommand::SourceError {
+                            request_id: *request_id,
+                            message: if code == ErrorCode::Denied {
+                                format!(
+                                    "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
+                                    error_message(code)
+                                )
+                            } else {
+                                format!("哔哩哔哩网络请求失败 ({})", error_message(code))
+                            },
+                        }];
+                    }
+                }
+                Vec::new()
+            }
             HttpFlow::ShortRedirect { request_id, .. }
             | HttpFlow::ResolveView { request_id, .. }
             | HttpFlow::ResolveSeason { request_id, .. }
             | HttpFlow::ResolveVodPlay { request_id, .. }
-            | HttpFlow::ResolveLivePlay { request_id, .. } => vec![HostCommand::SourceError {
-                request_id: *request_id,
-                message: if code == ErrorCode::Denied {
-                    format!(
-                        "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
-                        error_message(code)
-                    )
-                } else {
-                    format!("哔哩哔哩网络请求失败 ({})", error_message(code))
-                },
-            }],
+            | HttpFlow::ResolveLivePlay { request_id, .. } => {
+                state.parallel_resolves.remove(request_id);
+                vec![HostCommand::SourceError {
+                    request_id: *request_id,
+                    message: if code == ErrorCode::Denied {
+                        format!(
+                            "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
+                            error_message(code)
+                        )
+                    } else {
+                        format!("哔哩哔哩网络请求失败 ({})", error_message(code))
+                    },
+                }]
+            }
             HttpFlow::QrGenerate { .. } | HttpFlow::QrPoll { manual: true, .. } => {
                 vec![ui::toast(if code == ErrorCode::Denied {
                     format!("通行证请求失败：{}{denied_hint}", error_message(code))
@@ -481,7 +506,7 @@ impl BilibiliPlugin {
                 message: "短链接未跳转到有效的 bilibili 地址".into(),
             }]
         } else {
-            self.begin_resolve_target(state, request_id, &source_id, &loc, variant, host)
+            self.begin_resolve_target(state, request_id, &source_id, &loc, variant, host, now_secs)
         }
     }
 
@@ -591,6 +616,18 @@ impl BilibiliPlugin {
                     );
                 }
                 let requires_auth = kind.requires_auth();
+                let hints = catalog::extract_browse_hints(&kind, json);
+                for (bvid, cid) in hints.cids {
+                    self.cache_bvid_cid(&bvid, cid);
+                }
+                if !hints.history.is_empty() {
+                    for h in hints.history {
+                        self.cloud_progress.insert(
+                            h.key,
+                            (h.cid, h.position_secs, h.duration_secs, h.view_at_secs),
+                        );
+                    }
+                }
                 let mut page = match catalog::parse_browse_response(
                     &source_id,
                     &kind,
@@ -684,6 +721,7 @@ impl BilibiliPlugin {
             flow @ (HttpFlow::ResolveView { .. }
             | HttpFlow::ResolveSeason { .. }
             | HttpFlow::ResolveVodPlay { .. }
+            | HttpFlow::ResolveParallelPlay { .. }
             | HttpFlow::ResolveLivePlay { .. }) => {
                 self.finish_resolve_json_flow(state, flow, json, host, now_secs)
             }

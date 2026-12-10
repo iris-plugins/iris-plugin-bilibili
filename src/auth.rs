@@ -58,6 +58,34 @@ pub struct StoredSession {
     pub vip_label: Option<String>,
 }
 
+/// Maximum local watch history entries persisted inside plugin state.
+pub const MAX_WATCH_HISTORY: usize = 40;
+
+/// Minimum progress (seconds) before resuming on reopen.
+pub const RESUME_MIN_SECS: u64 = 5;
+
+/// Seconds before the end of a video considered "finished" (restart from 0 on reopen).
+pub const RESUME_END_MARGIN_SECS: u64 = 5;
+
+/// Local watch history row (persisted inside `prefs` state, bounded well under 48 KiB).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatchHistoryEntry {
+    /// Entry identifier playable via `OpenSourceEntry` (`BV…`, `ugc:BV…:cid`, `ep:…`).
+    pub entry_id: String,
+    /// Stable series/video key for deduplicating updates (`BV…` or `ep:…`).
+    pub key: String,
+    pub cid: u64,
+    pub title: String,
+    pub owner: String,
+    pub cover: String,
+    pub position_secs: u64,
+    pub duration_secs: u64,
+    pub part_index: usize,
+    pub part_count: usize,
+    pub updated_at_secs: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preferences {
     #[serde(default = "default_true")]
@@ -68,6 +96,8 @@ pub struct Preferences {
     pub preferred_qn: u32,
     #[serde(default = "default_codec")]
     pub preferred_codec: String,
+    #[serde(default)]
+    pub history: Vec<WatchHistoryEntry>,
 }
 
 fn default_true() -> bool {
@@ -90,7 +120,36 @@ impl Default for Preferences {
             danmaku_opacity: 85,
             preferred_qn: 120,
             preferred_codec: "hevc".into(),
+            history: Vec::new(),
         }
+    }
+}
+
+impl Preferences {
+    pub fn record_watch(&mut self, mut entry: WatchHistoryEntry) {
+        if entry.key.is_empty() || entry.entry_id.is_empty() {
+            return;
+        }
+        entry.title = sanitize_text(&entry.title, 160);
+        entry.owner = sanitize_text(&entry.owner, 64);
+        entry.cover = entry.cover.chars().take(240).collect();
+        if let Some(pos) = self.history.iter().position(|h| h.key == entry.key) {
+            let prev = self.history.remove(pos);
+            if entry.title.is_empty() {
+                entry.title = prev.title;
+            }
+            if entry.owner.is_empty() {
+                entry.owner = prev.owner;
+            }
+            if entry.cover.is_empty() {
+                entry.cover = prev.cover;
+            }
+            if entry.duration_secs == 0 {
+                entry.duration_secs = prev.duration_secs;
+            }
+        }
+        self.history.insert(0, entry);
+        self.history.truncate(MAX_WATCH_HISTORY);
     }
 }
 

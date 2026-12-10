@@ -70,6 +70,7 @@ impl WindowState {
         self.sub_jobs.clear();
         self.pending_subtitles.clear();
         self.pending_wbi_playurl.clear();
+        self.parallel_resolves.clear();
         if let Some((_, account_epoch, session, close_modal)) = self.secret_write_op.take() {
             self.interrupted_secret = Some(InterruptedSecret::Login {
                 account_epoch,
@@ -106,6 +107,7 @@ impl WindowState {
         self.pending_subtitles.clear();
         self.pending_wbi_browse.clear();
         self.pending_wbi_playurl.clear();
+        self.parallel_resolves.clear();
         if let Some((op, ..)) = self.secret_write_op.take() {
             host.close(op);
         }
@@ -272,6 +274,7 @@ impl BilibiliPlugin {
             ..Default::default()
         };
         self.cid_lookup.clear();
+        self.clear_resolve_caches();
         state.last_resolved_cid = None;
         self.flush_account_reset(state, None, host, now_secs)
     }
@@ -293,6 +296,7 @@ impl BilibiliPlugin {
         }
         self.session = next_session;
         self.cid_lookup.clear();
+        self.clear_resolve_caches();
         let requests: BTreeSet<_> = state
             .http_jobs
             .values()
@@ -395,9 +399,13 @@ impl BilibiliPlugin {
             })
             .collect();
         state.library.reset_for_account();
-        if state.library.open {
+        if state.library.page == crate::library::SidebarPage::Discover
+            || (state.library.page == crate::library::SidebarPage::Mine
+                && !state.library.mine_local)
+        {
             commands.extend(self.library_load(state, false, host, now_secs));
         }
+        commands.extend(self.sync_ui(state));
         commands.extend(self.sync_ui(state));
         commands.extend(self.settings_refresh(state));
         commands.extend(ui::refresh_all_sources());

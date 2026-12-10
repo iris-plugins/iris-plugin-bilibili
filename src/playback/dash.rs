@@ -106,9 +106,10 @@ pub(super) fn build_dash_media(
         })
         .collect();
 
-    // Prefer reliable high-bitrate AAC as default, then preserve Hi-Res FLAC and
-    // Dolby ahead of lower-bitrate AAC fallbacks so >=3 AAC tracks never crowd them out.
-    let mut standard_aac: Vec<(String, &Value)> = Vec::new();
+    // Prefer the single highest-bitrate standard AAC track as default, plus distinct lossless /
+    // spatial tracks (Hi-Res FLAC, Dolby) only when present. Avoiding redundant lower-bitrate AAC
+    // duplicates saves up to 2 serial HTTP probes in the host relay on every video open.
+    let mut best_aac: Option<(String, &Value)> = None;
     if let Some(arr) = dash.get("audio").and_then(Value::as_array) {
         let mut standard: Vec<&Value> = arr.iter().collect();
         standard.sort_by_key(|a| {
@@ -119,7 +120,7 @@ pub(super) fn build_dash_media(
                     .unwrap_or(0),
             )
         });
-        for a in standard {
+        if let Some(a) = standard.into_iter().next() {
             let bw_kbps = (a
                 .get("bandwidth")
                 .or_else(|| a.get("bandWidth"))
@@ -127,13 +128,12 @@ pub(super) fn build_dash_media(
                 .unwrap_or(128_000)
                 / 1000)
                 .max(32);
-            standard_aac.push((format!("{bw_kbps}kbps AAC"), a));
+            best_aac = Some((format!("{bw_kbps}kbps AAC"), a));
         }
     }
     let mut audio_candidates: Vec<(String, &Value)> = Vec::new();
-    let mut aac_iter = standard_aac.into_iter();
-    if let Some(best_aac) = aac_iter.next() {
-        audio_candidates.push(best_aac);
+    if let Some(best) = best_aac {
+        audio_candidates.push(best);
     }
     if let Some(flac) = dash.pointer("/flac/audio").filter(|v| !v.is_null()) {
         audio_candidates.push(("Hi-Res 无损".into(), flac));
@@ -145,7 +145,6 @@ pub(super) fn build_dash_media(
     {
         audio_candidates.push(("杜比音效".into(), dolby));
     }
-    audio_candidates.extend(aac_iter);
 
     let mut audio_tracks = Vec::new();
     for (label, node) in audio_candidates {
@@ -269,27 +268,30 @@ pub(super) fn url_port_allowed(url: &str) -> bool {
     ALLOWED_PORTS.contains(&url_port(url))
 }
 
-/// Prefer stable `upos-*` & `akamaized` CDN mirrors on standard HTTPS port 443 over MCDN/PCDN nodes.
+/// Prefer stable HTTPS `upos-*` & `akamaized` CDN mirrors on standard port 443 over MCDN/PCDN nodes.
 pub(super) fn cdn_priority(url: &str) -> u8 {
     let low = url.to_ascii_lowercase();
     let port = url_port(&low);
     if !ALLOWED_PORTS.contains(&port) {
-        return 4;
+        return 5;
     }
+    let is_https = low.starts_with("https://");
     let custom_port = port != 443 && port != 80;
     let is_pcdn = custom_port
         || low.contains("mcdn")
         || low.contains("pcdn")
         || low.contains("mountaintoys")
         || low.contains("szbdyd");
-    if !is_pcdn && low.contains("upos-") {
+    if !is_pcdn && is_https && low.contains("upos-") {
         0
-    } else if !is_pcdn && (low.contains("akamaized.net") || low.contains("bilivideo.com")) {
+    } else if !is_pcdn && low.contains("upos-") {
         1
-    } else if !is_pcdn {
+    } else if !is_pcdn && (low.contains("akamaized.net") || low.contains("bilivideo.com")) {
         2
-    } else {
+    } else if !is_pcdn {
         3
+    } else {
+        4
     }
 }
 

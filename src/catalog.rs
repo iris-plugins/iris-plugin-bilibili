@@ -10,7 +10,7 @@ mod parser;
 
 pub use cards::{cover_resource, strip_em};
 pub(crate) use paging::{PageCache, PageTarget};
-pub use parser::parse_browse_response;
+pub use parser::{BrowseHints, CloudHistoryHint, extract_browse_hints, parse_browse_response};
 
 use crate::{
     auth::{StoredSession, WbiKeys},

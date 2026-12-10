@@ -31,20 +31,47 @@ impl BilibiliPlugin {
                 page,
                 variant,
             } => match playback::parse_ugc_view(json, cid, page, &source_id) {
-                Ok(meta) => self.request_vod_playurl(
-                    state,
-                    request_id,
-                    requested_entry_id,
-                    meta,
-                    variant,
-                    false,
-                    host,
-                    now_secs,
-                ),
-                Err(message) => vec![HostCommand::SourceError {
-                    request_id,
-                    message,
-                }],
+                Ok(meta) => {
+                    self.cache_bvid_cid(&meta.bvid, meta.cid);
+                    self.cache_view_json(&meta.bvid, json.clone());
+                    if let Some(pr) = state.parallel_resolves.get_mut(&request_id) {
+                        if pr.prefetched_cid == meta.cid && !pr.play_needs_wbi_retry {
+                            if let Some(play_json) = pr.play_json.take() {
+                                state.parallel_resolves.remove(&request_id);
+                                return self.finish_vod_media(
+                                    state,
+                                    request_id,
+                                    &requested_entry_id,
+                                    &meta,
+                                    &play_json,
+                                    variant.as_deref(),
+                                );
+                            }
+                            if pr.play_in_flight {
+                                pr.meta = Some(meta);
+                                return Vec::new();
+                            }
+                        }
+                        state.parallel_resolves.remove(&request_id);
+                    }
+                    self.request_vod_playurl(
+                        state,
+                        request_id,
+                        requested_entry_id,
+                        meta,
+                        variant,
+                        false,
+                        host,
+                        now_secs,
+                    )
+                }
+                Err(message) => {
+                    state.parallel_resolves.remove(&request_id);
+                    vec![HostCommand::SourceError {
+                        request_id,
+                        message,
+                    }]
+                }
             },
             HttpFlow::ResolveSeason {
                 request_id,
@@ -53,21 +80,71 @@ impl BilibiliPlugin {
                 target_ep,
                 variant,
             } => match playback::parse_pgc_season(json, target_ep, &source_id) {
-                Ok(meta) => self.request_vod_playurl(
-                    state,
-                    request_id,
-                    requested_entry_id,
-                    meta,
-                    variant,
-                    false,
-                    host,
-                    now_secs,
-                ),
+                Ok(meta) => {
+                    self.cache_season_json(json.clone());
+                    self.request_vod_playurl(
+                        state,
+                        request_id,
+                        requested_entry_id,
+                        meta,
+                        variant,
+                        false,
+                        host,
+                        now_secs,
+                    )
+                }
                 Err(message) => vec![HostCommand::SourceError {
                     request_id,
                     message,
                 }],
             },
+            HttpFlow::ResolveParallelPlay {
+                request_id,
+                cid,
+                used_mixin,
+            } => {
+                let Some(pr) = state.parallel_resolves.get_mut(&request_id) else {
+                    return Vec::new();
+                };
+                pr.play_in_flight = false;
+                if pr.prefetched_cid != cid {
+                    return Vec::new();
+                }
+                if json.get("code").and_then(Value::as_i64) == Some(-403) {
+                    if let Some(meta) = pr.meta.take() {
+                        let requested_entry_id = pr.requested_entry_id.clone();
+                        let variant = pr.variant.clone();
+                        state.parallel_resolves.remove(&request_id);
+                        return self.handle_playurl_wbi_retry(
+                            state,
+                            request_id,
+                            requested_entry_id,
+                            meta,
+                            variant,
+                            used_mixin,
+                            host,
+                            now_secs,
+                        );
+                    }
+                    pr.play_needs_wbi_retry = true;
+                    return Vec::new();
+                }
+                if let Some(meta) = pr.meta.take() {
+                    let requested_entry_id = pr.requested_entry_id.clone();
+                    let variant = pr.variant.clone();
+                    state.parallel_resolves.remove(&request_id);
+                    return self.finish_vod_media(
+                        state,
+                        request_id,
+                        &requested_entry_id,
+                        &meta,
+                        json,
+                        variant.as_deref(),
+                    );
+                }
+                pr.play_json = Some(json.clone());
+                Vec::new()
+            }
             HttpFlow::ResolveVodPlay {
                 request_id,
                 requested_entry_id,
@@ -80,59 +157,25 @@ impl BilibiliPlugin {
                     && meta.ep_id.is_none()
                     && !retried_wbi
                 {
-                    let current_mixin = self.wbi.mixin();
-                    if current_mixin.is_some() && current_mixin != used_mixin {
-                        return self.request_vod_playurl(
-                            state,
-                            request_id,
-                            requested_entry_id,
-                            *meta,
-                            variant,
-                            true,
-                            host,
-                            now_secs,
-                        );
-                    }
-                    self.wbi = WbiKeys::default();
-                    if let Err(e) = self.ensure_nav_in_flight(state, host) {
-                        return vec![HostCommand::SourceError {
-                            request_id,
-                            message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
-                        }];
-                    }
-                    if state.pending_wbi_playurl.len() < 8 {
-                        state.pending_wbi_playurl.push(PendingWbiPlayurl {
-                            request_id,
-                            requested_entry_id,
-                            meta: *meta,
-                            variant,
-                        });
-                        return Vec::new();
-                    }
-                    return vec![HostCommand::SourceError {
+                    return self.handle_playurl_wbi_retry(
+                        state,
                         request_id,
-                        message: "待重试的 B站 解析请求过多，请稍后重试".into(),
-                    }];
+                        requested_entry_id,
+                        *meta,
+                        variant,
+                        used_mixin,
+                        host,
+                        now_secs,
+                    );
                 }
-                match playback::build_vod_media(
-                    json,
+                self.finish_vod_media(
+                    state,
+                    request_id,
+                    &requested_entry_id,
                     &meta,
+                    json,
                     variant.as_deref(),
-                    &self.prefs,
-                    &self.session,
-                ) {
-                    Ok(media) => {
-                        self.remember_cid(state, &meta, &requested_entry_id);
-                        vec![HostCommand::ResolveStream {
-                            request_id,
-                            media: Box::new(media),
-                        }]
-                    }
-                    Err(message) => vec![HostCommand::SourceError {
-                        request_id,
-                        message,
-                    }],
-                }
+                )
             }
             HttpFlow::ResolveLivePlay {
                 request_id,
@@ -165,7 +208,92 @@ impl BilibiliPlugin {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn request_vod_playurl(
+    fn handle_playurl_wbi_retry(
+        &mut self,
+        state: &mut WindowState,
+        request_id: Id,
+        requested_entry_id: String,
+        meta: VideoMeta,
+        variant: Option<String>,
+        used_mixin: Option<String>,
+        host: &mut impl Host,
+        now_secs: u64,
+    ) -> Vec<HostCommand> {
+        let current_mixin = self.wbi.mixin();
+        if current_mixin.is_some() && current_mixin != used_mixin {
+            return self.request_vod_playurl(
+                state,
+                request_id,
+                requested_entry_id,
+                meta,
+                variant,
+                true,
+                host,
+                now_secs,
+            );
+        }
+        self.wbi = WbiKeys::default();
+        if let Err(e) = self.ensure_nav_in_flight(state, host) {
+            return vec![HostCommand::SourceError {
+                request_id,
+                message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
+            }];
+        }
+        if state.pending_wbi_playurl.len() < 8 {
+            state.pending_wbi_playurl.push(PendingWbiPlayurl {
+                request_id,
+                requested_entry_id,
+                meta,
+                variant,
+            });
+            return Vec::new();
+        }
+        vec![HostCommand::SourceError {
+            request_id,
+            message: "待重试的 B站 解析请求过多，请稍后重试".into(),
+        }]
+    }
+
+    fn finish_vod_media(
+        &mut self,
+        state: &mut WindowState,
+        request_id: Id,
+        requested_entry_id: &str,
+        meta: &VideoMeta,
+        json: &Value,
+        variant: Option<&str>,
+    ) -> Vec<HostCommand> {
+        match playback::build_vod_media(json, meta, variant, &self.prefs, &self.session) {
+            Ok(mut media) => {
+                if variant.is_none() {
+                    let key = if let Some(ep) = meta.ep_id {
+                        format!("ep:{ep}")
+                    } else if !meta.bvid.is_empty() {
+                        meta.bvid.clone()
+                    } else if meta.aid > 0 {
+                        format!("av{}", meta.aid)
+                    } else {
+                        String::new()
+                    };
+                    if let Some(pos) = self.resume_position_for(&key, meta.cid) {
+                        media.start_position_secs = Some(pos);
+                    }
+                }
+                self.remember_cid(state, meta, requested_entry_id);
+                vec![HostCommand::ResolveStream {
+                    request_id,
+                    media: Box::new(media),
+                }]
+            }
+            Err(message) => vec![HostCommand::SourceError {
+                request_id,
+                message,
+            }],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request_vod_playurl(
         &self,
         state: &mut WindowState,
         request_id: Id,
