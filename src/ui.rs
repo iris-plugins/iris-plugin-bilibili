@@ -1,281 +1,810 @@
-//! Declarative SidebarPanel, StatusBadge, Login Modal (QR + Cookie), and
-//! Direct BV/av/ep/live target jump modal builders.
+//! Declarative UI for `community.bilibili` (Iris v0.0.25 widgets).
+//!
+//! - Sidebar: a search / direct-play input with the library and settings buttons, the
+//!   now-playing card, the part / episode list and the account line.
+//! - Dock: a part / episode badge and a danmaku badge (Iris shows badges when the video is at
+//!   least ~760 px wide) plus five icon-only toolbar buttons (~620 px and wider).
+//! - Modals: the poster-wall library with tabs, filters and folder drill-down; the login modal
+//!   (QR code polled by a modal timer, or a pasted cookie); the settings modal.
+//!
+//! Every builder stays inside host validation limits (container depth <= 4, <= 512 widgets,
+//! valid action ids, built-in icon names) and strips control / bidi characters from upstream
+//! text.
 
 use crate::{
+    WindowState,
     auth::{PendingQr, Preferences, StoredSession},
+    catalog::cover_resource,
+    library::{
+        LibTab, LibraryView, MAX_LIBRARY_ENTRIES, MODAL_LIBRARY, MODAL_LOGIN, MODAL_SETTINGS,
+        NowPlaying,
+    },
     playback::qn_label,
 };
-use iris_plugin_sdk::api::{
-    ButtonSpec, PluginModal, SelectOption, SidebarPanel, SidebarSection, StatusBadge, ViewTimer,
-    Widget,
-    v2::{HostCommand, source::SourceDescriptor},
+use iris_plugin_sdk::{
+    api::{
+        ButtonSpec, Color, PluginModal, SelectOption, SidebarPanel, SourceEntryKind, StatusBadge,
+        ToolbarButton, Widget,
+        v2::{
+            HostCommand,
+            source::{SourceDescriptor, SourceEntry},
+        },
+    },
+    ui::{ModalBuilder, SectionBuilder, SidebarBuilder, StatusBadgeBuilder, ToolbarButtonBuilder},
 };
 
-pub fn sync_window_ui(
+const ALERT_HEX: &str = "#FF6B76";
+
+const LIBRARY_MODAL_WIDTH: f32 = 760.0;
+const LIBRARY_MODAL_MAX_HEIGHT: f32 = 820.0;
+const LOGIN_MODAL_WIDTH: f32 = 420.0;
+const LOGIN_MODAL_MAX_HEIGHT: f32 = 720.0;
+const SETTINGS_MODAL_WIDTH: f32 = 520.0;
+const SETTINGS_MODAL_MAX_HEIGHT: f32 = 720.0;
+
+/// Poster geometry. Iris renders image captions in 10 px text and wraps them, so each caption
+/// line is cut to `caption_units` (ASCII = 1 unit, anything else = 2) to keep posters in a
+/// wrapping row at the same two-line height.
+#[derive(Clone, Copy)]
+struct PosterStyle {
+    width: f32,
+    aspect: f32,
+    caption_units: usize,
+}
+
+/// Four per row in the 732 px library body (4 × 174 + 3 × 12).
+const VIDEO_POSTER: PosterStyle = PosterStyle {
+    width: 174.0,
+    aspect: 16.0 / 9.0,
+    caption_units: 32,
+};
+/// Six per row for seasons (6 × 112 + 5 × 12).
+const SEASON_POSTER: PosterStyle = PosterStyle {
+    width: 112.0,
+    aspect: 0.75,
+    caption_units: 20,
+};
+const POSTER_GAP: f32 = 12.0;
+const POSTER_RADIUS: f32 = 6.0;
+const NOW_PLAYING_COVER_WIDTH: f32 = 96.0;
+/// Sidebar episode rows; the resolver already windows playlists to 48 around the current one.
+const MAX_SIDEBAR_PARTS: usize = 48;
+
+const PLACEHOLDER_COVER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#1C1E26"/><path d="M72 32 L94 45 L72 58 Z" fill="#4A4E5C"/></svg>"##;
+const FOLDER_COVER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#1C1E26"/><path d="M58 30 h16 l6 6 h22 v26 h-44 Z" fill="#4A4E5C"/></svg>"##;
+
+const SHORTCUT_HINT: &str = "在 Iris「设置 → 快捷键」里可以给哔哩哔哩命令（片库、上一P / 下一P、弹幕）绑定按键，命令面板会显示每条命令的建议按键。";
+
+// ---------------------------------------------------------------------------
+// Window chrome: sidebar, dock badges, toolbar
+// ---------------------------------------------------------------------------
+
+pub(crate) fn window_commands(
     session: &StoredSession,
     prefs: &Preferences,
-    qr: Option<&PendingQr>,
-    active_cid: Option<u64>,
-    danmaku_count: usize,
+    state: &WindowState,
 ) -> Vec<HostCommand> {
-    let status_text = if prefs.danmaku_enabled {
-        if active_cid.is_some() && danmaku_count > 0 {
-            format!("弹幕 {danmaku_count}")
-        } else {
-            "B站 · 弹幕开".into()
-        }
-    } else {
-        "B站 · 弹幕关".into()
-    };
-    let badge = StatusBadge {
-        id: "bili-status".into(),
-        text: status_text,
-        tooltip: Some("点击切换哔哩哔哩弹幕显示".into()),
-        accent: prefs.danmaku_enabled && active_cid.is_some(),
-        action_id: Some("toggle_danmaku".into()),
-    };
-
-    let mut account_widgets = Vec::new();
-    if session.is_authenticated() {
-        let name = session.uname.as_deref().unwrap_or("已登录用户");
-        account_widgets.push(Widget::Stat {
-            label: "当前账号".into(),
-            value: name.to_owned(),
-            accent: true,
-        });
-        if let Some(vip) = &session.vip_label {
-            account_widgets.push(Widget::Stat {
-                label: "会员标识".into(),
-                value: vip.clone(),
-                accent: true,
-            });
-        }
-        account_widgets.push(Widget::ButtonGroup {
-            buttons: vec![
-                ButtonSpec {
-                    label: "切换账号".into(),
-                    action_id: "login".into(),
-                    icon: None,
-                    accent: false,
-                },
-                ButtonSpec {
-                    label: "退出登录".into(),
-                    action_id: "logout".into(),
-                    icon: None,
-                    accent: false,
-                },
-            ],
-        });
-    } else {
-        account_widgets.push(Widget::Label {
-            text: "未登录（仍可浏览推荐/热门与基础画质播放；登录后支持 1080P60/4K、关注动态、收藏夹与云端历史）".into(),
-            muted: true,
-            mono: false,
-        });
-        account_widgets.push(Widget::ButtonGroup {
-            buttons: vec![
-                ButtonSpec {
-                    label: "扫码登录".into(),
-                    action_id: "start_qr".into(),
-                    icon: None,
-                    accent: true,
-                },
-                ButtonSpec {
-                    label: "Cookie 登录…".into(),
-                    action_id: "login".into(),
-                    icon: None,
-                    accent: false,
-                },
-            ],
-        });
-    }
-
-    if let Some(qr) = qr {
-        account_widgets.push(Widget::PixelGrid {
-            label: "哔哩哔哩 App 扫码登录".into(),
-            rows: qr.matrix.clone(),
-            copy_text: Some(qr.url.clone()),
-            caption: Some(qr.status_hint.clone()),
-        });
-        account_widgets.push(Widget::ButtonGroup {
-            buttons: vec![
-                ButtonSpec {
-                    label: "检查扫码状态".into(),
-                    action_id: "poll_qr".into(),
-                    icon: None,
-                    accent: true,
-                },
-                ButtonSpec {
-                    label: "刷新二维码".into(),
-                    action_id: "start_qr".into(),
-                    icon: None,
-                    accent: false,
-                },
-            ],
-        });
-    }
-
-    let quick_section = SidebarSection {
-        heading: "直达播放".into(),
-        widgets: vec![Widget::Input {
-            id: "quick_target".into(),
-            label: Some("BV / av / ep / ss / 直播间号或链接".into()),
-            value: String::new(),
-            placeholder: "例如 BV1xx411c7mD 或 ep123456 或 live:6".into(),
-            secret: false,
-            action_id: Some("open_quick_target".into()),
-        }],
-    };
-
-    let playback_section = SidebarSection {
-        heading: "播放与弹幕偏好".into(),
-        widgets: vec![
-            Widget::Toggle {
-                id: "danmaku_enabled".into(),
-                label: "启用实时滚动/顶底弹幕".into(),
-                checked: prefs.danmaku_enabled,
-                action_id: Some("set_danmaku_enabled".into()),
-            },
-            Widget::Slider {
-                id: "danmaku_opacity".into(),
-                label: "弹幕不透明度".into(),
-                value: f64::from(prefs.danmaku_opacity),
-                min: 20.0,
-                max: 100.0,
-                step: 5.0,
-                unit: Some("%".into()),
-                action_id: "set_danmaku_opacity".into(),
-            },
-            Widget::Select {
-                id: "preferred_qn".into(),
-                label: Some(format!(
-                    "默认最高画质（当前：{}）",
-                    qn_label(prefs.preferred_qn)
-                )),
-                selected: prefs.preferred_qn.to_string(),
-                options: vec![
-                    opt("127", "8K"),
-                    opt("120", "4K"),
-                    opt("116", "1080P60"),
-                    opt("80", "1080P"),
-                    opt("64", "720P"),
-                ],
-                action_id: Some("set_preferred_qn".into()),
-            },
-            Widget::Select {
-                id: "preferred_codec".into(),
-                label: Some("首选视频编码".into()),
-                selected: prefs.preferred_codec.clone(),
-                options: vec![opt("hevc", "HEVC"), opt("av1", "AV1"), opt("avc", "AVC")],
-                action_id: Some("set_preferred_codec".into()),
-            },
-        ],
-    };
-
-    let panel = SidebarPanel {
-        title: "哔哩哔哩 (BiliSail)".into(),
-        sections: vec![
-            SidebarSection {
-                heading: "账号与通行证".into(),
-                widgets: account_widgets,
-            },
-            quick_section,
-            playback_section,
-        ],
-        timer: qr.map(|_| ViewTimer {
-            interval_ms: 2_000,
-            action_id: "auto_poll_qr".into(),
-        }),
-    };
-
     vec![
         HostCommand::SetSidebar {
-            panel: Some(Box::new(panel)),
+            panel: Some(Box::new(build_sidebar(session, state))),
         },
-        HostCommand::SetStatus {
-            badge: Some(Box::new(badge)),
+        HostCommand::SetStatuses {
+            badges: build_statuses(prefs, state),
+        },
+        HostCommand::SetToolbar {
+            buttons: build_toolbar(prefs, state),
         },
     ]
 }
 
-pub fn build_login_modal(qr: Option<&PendingQr>) -> PluginModal {
-    let mut widgets = Vec::new();
-    if let Some(qr) = qr {
-        widgets.push(Widget::PixelGrid {
-            label: "方式一：使用哔哩哔哩手机 App 扫码登录".into(),
-            rows: qr.matrix.clone(),
-            copy_text: Some(qr.url.clone()),
-            caption: Some(qr.status_hint.clone()),
-        });
-        widgets.push(Widget::ButtonGroup {
-            buttons: vec![
-                ButtonSpec {
-                    label: "我已在手机确认，检查状态".into(),
-                    action_id: "modal_poll_qr".into(),
-                    icon: None,
-                    accent: true,
-                },
-                ButtonSpec {
-                    label: "重新生成二维码".into(),
-                    action_id: "modal_start_qr".into(),
-                    icon: None,
-                    accent: false,
-                },
-            ],
-        });
-        widgets.push(Widget::Divider);
-    } else {
-        widgets.push(Widget::Button {
-            label: "生成手机 App 登录二维码".into(),
-            action_id: "modal_start_qr".into(),
-            icon: None,
-            accent: true,
-        });
-        widgets.push(Widget::Divider);
+pub(crate) fn build_sidebar(session: &StoredSession, state: &WindowState) -> SidebarPanel {
+    let mut panel = SidebarBuilder::new("哔哩哔哩").section(top_section());
+    if let Some(np) = state.now_playing.as_ref() {
+        panel = panel.section(now_playing_section(np));
+        if np.playlist.len() > 1 {
+            panel = panel.section(parts_section(np));
+        }
     }
-    widgets.push(Widget::Input {
-        id: "cookie".into(),
-        label: Some("方式二：粘贴浏览器 Cookie（含 SESSDATA=...）或直接填入 SESSDATA".into()),
-        value: String::new(),
-        placeholder: "SESSDATA=xxx; bili_jct=yyy; DedeUserID=12345".into(),
-        secret: true,
-        action_id: None,
-    });
+    panel.section(account_section(session)).build()
+}
 
-    PluginModal {
-        id: "bili.login".into(),
-        title: "登录哔哩哔哩".into(),
-        subtitle: Some("凭据仅保存在系统钥匙串 / Windows 凭据管理器中，不写入明文文件".into()),
-        widgets,
-        submit_label: Some("保存 Cookie".into()),
-        cancel_label: Some("关闭".into()),
-        timer: qr.map(|_| ViewTimer {
-            interval_ms: 2_000,
-            action_id: "auto_modal_poll_qr".into(),
-        }),
+fn top_section() -> SectionBuilder {
+    SectionBuilder::new("")
+        .widget(Widget::Input {
+            id: "bili_q".into(),
+            label: None,
+            value: String::new(),
+            placeholder: "搜索，或粘贴 BV 号 / 链接直接播放".into(),
+            secret: false,
+            action_id: Some("quick_open".into()),
+        })
+        .button_group(vec![
+            icon_pill(
+                "片库",
+                "library",
+                "filmstrip",
+                false,
+                "推荐、热门、动态、番剧、直播、收藏和历史",
+            ),
+            icon_pill(
+                "设置",
+                "settings",
+                "settings",
+                false,
+                "画质、编码、弹幕和账号",
+            ),
+        ])
+}
+
+/// "P" for multi-part videos, "集" for seasons, "个" for UGC collections.
+fn unit_word(np: &NowPlaying) -> &'static str {
+    if np.is_pgc {
+        "集"
+    } else if np.part_count > 1 && np.playlist.iter().all(|p| p.entry_id.starts_with("ugc:")) {
+        "P"
+    } else {
+        "个"
     }
 }
 
-pub fn build_target_modal() -> PluginModal {
-    PluginModal {
-        id: "bili.open_target".into(),
-        title: "打开哔哩哔哩视频 / 番剧 / 直播".into(),
-        subtitle: Some(
-            "支持 BV 号、av 号、ep/ss 剧集号、live:房间号 或 bilibili.com / b23.tv 链接".into(),
-        ),
-        widgets: vec![Widget::Input {
-            id: "target".into(),
-            label: Some("目标编号或链接".into()),
-            value: String::new(),
-            placeholder: "BV1xx411c7mD / ep123456 / live:6 / https://b23.tv/...".into(),
+fn position_text(np: &NowPlaying) -> String {
+    if np.is_live {
+        return "直播中".into();
+    }
+    match unit_word(np) {
+        "P" => format!("P{} / {}", np.part_index, np.part_count),
+        "集" => format!("第 {} / {} 集", np.part_index, np.part_count),
+        _ => format!("{} / {}", np.part_index, np.part_count),
+    }
+}
+
+fn now_playing_section(np: &NowPlaying) -> SectionBuilder {
+    let series = sanitize_single_line(&np.series_title, 200);
+    let title = sanitize_single_line(&np.title, 200);
+    let headline = if series.is_empty() { &title } else { &series };
+    let mut meta = Vec::new();
+    let owner = sanitize_single_line(&np.owner, 64);
+    if !owner.is_empty() {
+        meta.push(owner);
+    }
+    if np.is_live || np.part_count > 1 {
+        meta.push(position_text(np));
+    }
+    let mut column = vec![styled_label(
+        truncate_chars(headline, 40),
+        false,
+        true,
+        Some(13.0),
+        None,
+    )];
+    if !series.is_empty() && !title.is_empty() && title != series && np.part_count > 1 {
+        column.push(plain_label(truncate_chars(&title, 40), false));
+    }
+    if !meta.is_empty() {
+        column.push(plain_label(meta.join(" · "), true));
+    }
+    let card = Widget::Row {
+        children: vec![
+            cover_image(
+                &np.cover,
+                NOW_PLAYING_COVER_WIDTH,
+                16.0 / 9.0,
+                None,
+                (np.playlist.len() > 1).then(|| "focus_parts".to_owned()),
+            ),
+            Widget::Column {
+                children: column,
+                gap: Some(4.0),
+            },
+        ],
+        gap: Some(10.0),
+        wrap: false,
+    };
+
+    let mut buttons = Vec::new();
+    if !np.is_live && np.playlist.len() > 1 {
+        let unit = unit_word(np);
+        let (prev, next) = match unit {
+            "P" => ("上一P", "下一P"),
+            "集" => ("上一集", "下一集"),
+            _ => ("上一个", "下一个"),
+        };
+        buttons.push(ButtonSpec {
+            disabled: np.neighbor(-1).is_none(),
+            ..icon_pill(prev, "prev_part", "prev", false, prev)
+        });
+        buttons.push(ButtonSpec {
+            disabled: np.neighbor(1).is_none(),
+            ..icon_pill(next, "next_part", "next", true, next)
+        });
+    }
+    if !np.is_live {
+        buttons.push(icon_pill(
+            "刷新弹幕",
+            "reload_danmaku",
+            "refresh",
+            false,
+            "重新加载这个视频的弹幕和字幕",
+        ));
+    }
+    let mut section = SectionBuilder::new("正在播放").widget(card);
+    if !buttons.is_empty() {
+        section = section.button_group(buttons);
+    }
+    section
+}
+
+fn parts_section(np: &NowPlaying) -> SectionBuilder {
+    let heading = match unit_word(np) {
+        "P" => format!("分P（{}）", np.part_count),
+        "集" => format!("选集（{}）", np.part_count),
+        _ => format!("合集（{}）", np.part_count),
+    };
+    let mut section = SectionBuilder::new(heading).collapsible(true);
+    for (idx, entry) in np.playlist.iter().enumerate().take(MAX_SIDEBAR_PARTS) {
+        let active = np.current == Some(idx);
+        section = section.widget(Widget::ListItem {
+            id: format!("bili_part_{idx}"),
+            title: truncate_chars(&sanitize_single_line(&entry.title, 200), 48),
+            subtitle: None,
+            badge: active.then(|| "播放中".to_owned()),
+            active,
+            action_id: format!("part.{}.{idx}", np.serial),
+            thumbnail: None,
+            badge_color: None,
+            secondary_action: None,
+        });
+    }
+    section
+}
+
+fn account_section(session: &StoredSession) -> SectionBuilder {
+    let section = SectionBuilder::new("账号");
+    if !session.is_authenticated() {
+        return section
+            .label(
+                "登录后可以看 1080P 以上画质、关注动态、收藏夹和观看历史。",
+                true,
+                false,
+            )
+            .button_group(vec![tip(
+                pill("扫码登录", "login", true),
+                "用哔哩哔哩手机 App 扫码登录",
+            )]);
+    }
+    let name = sanitize_single_line(session.uname.as_deref().unwrap_or(""), 64);
+    let mut lines = vec![styled_label(
+        if name.is_empty() {
+            "已登录".to_owned()
+        } else {
+            name
+        },
+        false,
+        true,
+        None,
+        None,
+    )];
+    if let Some(vip) = session
+        .vip_label
+        .as_deref()
+        .map(|v| sanitize_single_line(v, 32))
+        .filter(|v| !v.is_empty())
+    {
+        lines.push(plain_label(vip, true));
+    }
+    section
+        .widget(Widget::Column {
+            children: lines,
+            gap: Some(2.0),
+        })
+        .button_group(vec![
+            tip(pill("切换账号", "login", false), "重新扫码登录另一个账号"),
+            tip(
+                pill("退出登录", "logout", false),
+                "退出并清除本机保存的凭据",
+            ),
+        ])
+}
+
+pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<StatusBadge> {
+    let Some(np) = state.now_playing.as_ref() else {
+        return vec![
+            StatusBadgeBuilder::new("bili_np", "哔哩哔哩")
+                .tooltip("打开哔哩哔哩片库")
+                .action("library")
+                .build(),
+        ];
+    };
+    let mut tooltip = sanitize_single_line(
+        if np.series_title.is_empty() {
+            &np.title
+        } else {
+            &np.series_title
+        },
+        120,
+    );
+    let mut badges = Vec::with_capacity(2);
+    if np.is_live {
+        badges.push(
+            StatusBadgeBuilder::new("bili_np", "直播")
+                .tooltip(tooltip)
+                .accent(true)
+                .action("library")
+                .build(),
+        );
+        return badges;
+    }
+    let (text, action) = if np.playlist.len() > 1 {
+        tooltip.push_str(" · 点击查看选集");
+        (position_text(np), "focus_parts")
+    } else {
+        tooltip.push_str(" · 点击打开片库");
+        ("B站".to_owned(), "library")
+    };
+    badges.push(
+        StatusBadgeBuilder::new("bili_np", text)
+            .tooltip(tooltip)
+            .accent(true)
+            .action(action)
+            .build(),
+    );
+    let dm_text = if !prefs.danmaku_enabled {
+        "弹幕 关".to_owned()
+    } else if state.active_cid.is_some() && !state.danmaku.is_empty() {
+        format!("弹幕 {}", compact_count(state.danmaku.len()))
+    } else {
+        "弹幕 开".to_owned()
+    };
+    badges.push(
+        StatusBadgeBuilder::new("bili_dm", dm_text)
+            .tooltip("点击开关哔哩哔哩弹幕")
+            .accent(prefs.danmaku_enabled)
+            .action("toggle_danmaku")
+            .build(),
+    );
+    badges
+}
+
+pub(crate) fn build_toolbar(prefs: &Preferences, state: &WindowState) -> Vec<ToolbarButton> {
+    let np = state.now_playing.as_ref().filter(|np| !np.is_live);
+    let has_parts = np.is_some_and(|np| np.playlist.len() > 1);
+    let mut buttons = vec![
+        ToolbarButtonBuilder::new("bili_tb_lib", "片库", "library")
+            .icon("filmstrip")
+            .tooltip("打开哔哩哔哩片库")
+            .build(),
+    ];
+    if has_parts {
+        buttons.push(
+            ToolbarButtonBuilder::new("bili_tb_prev", "上一个", "prev_part")
+                .icon("prev")
+                .tooltip("上一P / 上一集")
+                .build(),
+        );
+        buttons.push(
+            ToolbarButtonBuilder::new("bili_tb_next", "下一个", "next_part")
+                .icon("next")
+                .accent(true)
+                .tooltip("下一P / 下一集")
+                .build(),
+        );
+        buttons.push(
+            ToolbarButtonBuilder::new("bili_tb_parts", "选集", "focus_parts")
+                .icon("layers")
+                .tooltip("在侧栏查看全部分P / 选集")
+                .build(),
+        );
+    }
+    if np.is_some() {
+        buttons.push(
+            ToolbarButtonBuilder::new("bili_tb_dm", "弹幕", "toggle_danmaku")
+                .icon("subtitles")
+                .active(prefs.danmaku_enabled)
+                .accent(prefs.danmaku_enabled)
+                .tooltip(if prefs.danmaku_enabled {
+                    "关闭弹幕"
+                } else {
+                    "打开弹幕"
+                })
+                .build(),
+        );
+    }
+    buttons
+}
+
+// ---------------------------------------------------------------------------
+// Library modal
+// ---------------------------------------------------------------------------
+
+pub(crate) fn build_library_modal(lib: &LibraryView, authenticated: bool) -> PluginModal {
+    let mut modal = ModalBuilder::new(MODAL_LIBRARY, "哔哩哔哩片库")
+        .width(LIBRARY_MODAL_WIDTH)
+        .max_height(LIBRARY_MODAL_MAX_HEIGHT);
+    let folder = lib.folder();
+    if let Some(crumb) = folder {
+        let mut header = vec![button("返回", "lib.back", Some("prev"), false, None)];
+        if crumb.id.starts_with("ss:") {
+            header.push(button(
+                "从头播放",
+                "lib.playall",
+                Some("play"),
+                true,
+                Some("从第一集开始播放，全部剧集会进入播放列表"),
+            ));
+        }
+        header.push(styled_label(
+            truncate_chars(&crumb.title, 40),
+            false,
+            true,
+            Some(14.0),
+            None,
+        ));
+        modal = modal.widget(Widget::Row {
+            children: header,
+            gap: Some(10.0),
+            wrap: false,
+        });
+    } else {
+        let tabs = LibTab::ALL
+            .iter()
+            .map(|tab| {
+                let action = format!("lib.tab.{}", tab.key());
+                let mut spec = pill(tab.label(), action, *tab == lib.tab);
+                if tab.requires_login() && !authenticated {
+                    spec.tooltip = Some("需要登录".into());
+                }
+                spec
+            })
+            .collect();
+        modal = modal.button_group(tabs);
+    }
+
+    let searching = lib.tab == LibTab::Search && folder.is_none();
+    if searching {
+        modal = modal.widget(Widget::Input {
+            id: "q".into(),
+            label: None,
+            value: sanitize_single_line(&lib.query, 128),
+            placeholder: "输入关键词按回车搜索，也可以粘贴 BV 号 / 链接直接播放".into(),
             secret: false,
             action_id: None,
-        }],
-        submit_label: Some("解析并播放".into()),
-        cancel_label: Some("取消".into()),
-        timer: None,
+        });
+    }
+
+    for widget in library_body(lib, authenticated) {
+        modal = modal.widget(widget);
+    }
+
+    if searching {
+        modal.submit_label("搜索").cancel_label("关闭").build()
+    } else {
+        modal.hide_footer(true).build()
     }
 }
+
+fn library_body(lib: &LibraryView, authenticated: bool) -> Vec<Widget> {
+    let mut out = Vec::new();
+    let at_root = lib.folder().is_none();
+    if at_root && lib.tab.requires_login() && !authenticated {
+        out.push(note(vec![
+            styled_label(
+                format!("登录后可以看你的{}", lib.tab.label()),
+                false,
+                true,
+                None,
+                None,
+            ),
+            plain_label("用哔哩哔哩手机 App 扫码就能登录。", true),
+        ]));
+        out.push(button("扫码登录", "login", None, true, None));
+        return out;
+    }
+    if let Some(hint) = lib
+        .auth_hint
+        .as_deref()
+        .map(|h| sanitize_single_line(h, 200))
+        .filter(|h| !h.is_empty())
+    {
+        out.push(note(vec![plain_label(hint, true)]));
+        out.push(button("扫码登录", "login", None, true, None));
+    }
+
+    for (fi, filter) in lib.page_filters.iter().enumerate() {
+        if filter.options.len() < 2 {
+            continue;
+        }
+        let selected = lib
+            .filters
+            .get(&filter.id)
+            .or(filter.selected.as_ref())
+            .map(String::as_str);
+        let buttons = filter
+            .options
+            .iter()
+            .enumerate()
+            .take(16)
+            .map(|(oi, option)| {
+                pill(
+                    sanitize_single_line(&option.label, 32),
+                    format!("lib.f.{fi}.{oi}"),
+                    selected == Some(option.value.as_str()),
+                )
+            })
+            .collect();
+        out.push(Widget::ButtonGroup { buttons });
+    }
+
+    if let Some(err) = lib
+        .error
+        .as_deref()
+        .map(|e| sanitize_single_line(e, 240))
+        .filter(|e| !e.is_empty())
+    {
+        out.push(Widget::Row {
+            children: vec![
+                status_label(format!("加载失败：{err}"), true),
+                button("重试", "lib.reload", Some("refresh"), false, None),
+            ],
+            gap: Some(8.0),
+            wrap: false,
+        });
+    }
+
+    let posters: Vec<Widget> = lib
+        .entries
+        .iter()
+        .enumerate()
+        .take(MAX_LIBRARY_ENTRIES)
+        .map(|(idx, entry)| entry_poster(entry, format!("lib.open.{}.{idx}", lib.list_gen)))
+        .collect();
+    if posters.is_empty() {
+        if lib.loading {
+            out.push(note(vec![plain_label("加载中…", true)]));
+        } else if lib.error.is_none() && lib.auth_hint.is_none() {
+            let hint = if lib.search_pending() {
+                "输入关键词后按回车搜索。"
+            } else if lib.tab == LibTab::Search {
+                "没有找到相关内容，换个关键词或类型试试。"
+            } else {
+                "这里还没有内容。"
+            };
+            out.push(note(vec![plain_label(hint, true)]));
+            if lib.loaded && !lib.search_pending() {
+                out.push(button("刷新", "lib.reload", Some("refresh"), false, None));
+            }
+        }
+        return out;
+    }
+    out.push(Widget::Row {
+        children: posters,
+        gap: Some(POSTER_GAP),
+        wrap: true,
+    });
+    if lib.loading {
+        out.push(note(vec![plain_label("加载中…", true)]));
+    } else if lib.next_page.is_some() {
+        out.push(button("加载更多", "lib.more", None, false, None));
+    }
+    out
+}
+
+fn entry_poster(entry: &SourceEntry, action_id: String) -> Widget {
+    let is_season = entry.id.starts_with("ss:");
+    let style = if is_season {
+        SEASON_POSTER
+    } else {
+        VIDEO_POSTER
+    };
+    let mut meta = entry
+        .subtitle
+        .as_deref()
+        .map(|s| sanitize_single_line(s, 96))
+        .unwrap_or_default();
+    if let Some(duration) = entry.duration.filter(|d| *d >= 1.0)
+        && entry.kind == SourceEntryKind::Video
+    {
+        let text = format_duration(duration);
+        meta = if meta.is_empty() {
+            text
+        } else {
+            format!("{text} · {meta}")
+        };
+    }
+    let caption = format!(
+        "{}\n{}",
+        caption_line(&sanitize_single_line(&entry.name, 160), style.caption_units),
+        caption_line(&meta, style.caption_units)
+    );
+    let mut remote = entry.thumbnail.clone();
+    if is_season && let Some(thumb) = remote.as_mut() {
+        thumb.url = thumb.url.replace("@320w_180h_1c", "@240w_320h_1c");
+    }
+    let svg = remote.is_none().then(|| {
+        if entry.id.starts_with("fav:") {
+            FOLDER_COVER_SVG.to_owned()
+        } else {
+            PLACEHOLDER_COVER_SVG.to_owned()
+        }
+    });
+    Widget::Image {
+        remote,
+        svg,
+        width: Some(style.width),
+        height: None,
+        aspect_ratio: Some(style.aspect),
+        radius: Some(POSTER_RADIUS),
+        caption: Some(caption),
+        action_id: Some(action_id),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Login and settings modals
+// ---------------------------------------------------------------------------
+
+pub(crate) fn build_login_modal(qr: Option<&PendingQr>, qr_loading: bool) -> PluginModal {
+    let mut modal = ModalBuilder::new(MODAL_LOGIN, "登录哔哩哔哩")
+        .subtitle("凭据只保存在系统钥匙串 / 凭据管理器里，不写进文件或日志")
+        .width(LOGIN_MODAL_WIDTH)
+        .max_height(LOGIN_MODAL_MAX_HEIGHT);
+    if let Some(qr) = qr {
+        modal = modal
+            .timer(2_000, "auto_modal_poll_qr")
+            .widget(Widget::PixelGrid {
+                label: "用哔哩哔哩手机 App 扫码".into(),
+                rows: qr.matrix.clone(),
+                copy_text: None,
+                caption: Some(sanitize_single_line(&qr.status_hint, 120)),
+            })
+            .button_group(vec![
+                tip(
+                    pill("我已确认", "modal_poll_qr", true),
+                    "在手机上确认后点这里立即检查",
+                ),
+                ButtonSpec {
+                    icon: Some("refresh".into()),
+                    ..tip(
+                        pill("刷新二维码", "modal_start_qr", false),
+                        "二维码过期时重新获取",
+                    )
+                },
+            ]);
+    } else if qr_loading {
+        modal = modal.widget(note(vec![plain_label("正在获取二维码…", true)]));
+    } else {
+        modal = modal.widget(button("获取登录二维码", "modal_start_qr", None, true, None));
+    }
+    modal
+        .divider()
+        .widget(note(vec![
+            styled_label("也可以粘贴 Cookie 登录", false, true, None, None),
+            plain_label(
+                "从浏览器复制包含 SESSDATA 的 Cookie，或只填 SESSDATA 的值。",
+                true,
+            ),
+        ]))
+        .widget(Widget::Input {
+            id: "cookie".into(),
+            label: None,
+            value: String::new(),
+            placeholder: "SESSDATA=…; bili_jct=…; DedeUserID=…".into(),
+            secret: true,
+            action_id: None,
+        })
+        .submit_label("用 Cookie 登录")
+        .cancel_label("关闭")
+        .build()
+}
+
+pub(crate) fn build_settings_modal(session: &StoredSession, prefs: &Preferences) -> PluginModal {
+    let mut modal = ModalBuilder::new(MODAL_SETTINGS, "哔哩哔哩设置")
+        .subtitle("画质、编码、弹幕和账号；改动立即生效")
+        .width(SETTINGS_MODAL_WIDTH)
+        .max_height(SETTINGS_MODAL_MAX_HEIGHT);
+    modal = if session.is_authenticated() {
+        let name = sanitize_single_line(session.uname.as_deref().unwrap_or(""), 64);
+        let mut value = if name.is_empty() {
+            "已登录".to_owned()
+        } else {
+            name
+        };
+        if let Some(vip) = session
+            .vip_label
+            .as_deref()
+            .map(|v| sanitize_single_line(v, 32))
+            .filter(|v| !v.is_empty())
+        {
+            value.push_str(" · ");
+            value.push_str(&vip);
+        }
+        modal.stat("账号", value, true).button_group(vec![
+            tip(pill("切换账号", "login", false), "重新扫码登录另一个账号"),
+            tip(
+                pill("退出登录", "logout", false),
+                "退出并清除本机保存的凭据",
+            ),
+        ])
+    } else {
+        modal.stat("账号", "未登录", false).button_group(vec![tip(
+            pill("扫码登录", "login", true),
+            "用哔哩哔哩手机 App 扫码登录",
+        )])
+    };
+    modal
+        .divider()
+        .widget(Widget::Select {
+            id: "preferred_qn".into(),
+            label: Some("最高画质（实际以账号权限为准）".into()),
+            selected: prefs.preferred_qn.to_string(),
+            options: qn_options(prefs.preferred_qn),
+            action_id: Some("set_preferred_qn".into()),
+        })
+        .widget(Widget::Select {
+            id: "preferred_codec".into(),
+            label: Some("首选视频编码".into()),
+            selected: prefs.preferred_codec.clone(),
+            options: vec![
+                opt("hevc", "HEVC（体积小，推荐）"),
+                opt("av1", "AV1"),
+                opt("avc", "AVC（兼容性最好）"),
+            ],
+            action_id: Some("set_preferred_codec".into()),
+        })
+        .divider()
+        .widget(Widget::Toggle {
+            id: "danmaku_enabled".into(),
+            label: "显示弹幕".into(),
+            checked: prefs.danmaku_enabled,
+            action_id: Some("set_danmaku_enabled".into()),
+        })
+        .widget(Widget::Slider {
+            id: "danmaku_opacity".into(),
+            label: "弹幕不透明度".into(),
+            value: f64::from(prefs.danmaku_opacity),
+            min: 20.0,
+            max: 100.0,
+            step: 5.0,
+            unit: Some("%".into()),
+            action_id: "set_danmaku_opacity".into(),
+        })
+        .divider()
+        .widget(note(vec![plain_label(SHORTCUT_HINT, true)]))
+        .submit_label("完成")
+        .cancel_label("关闭")
+        .build()
+}
+
+fn qn_options(current: u32) -> Vec<SelectOption> {
+    let mut options: Vec<SelectOption> = [127u32, 120, 116, 80, 64, 32]
+        .into_iter()
+        .map(|qn| opt(&qn.to_string(), qn_label(qn)))
+        .collect();
+    if !options.iter().any(|o| o.value == current.to_string()) {
+        options.push(opt(&current.to_string(), qn_label(current)));
+    }
+    options
+}
+
+pub(crate) fn build_target_modal() -> PluginModal {
+    ModalBuilder::new("bili.open_target", "打开哔哩哔哩视频 / 番剧 / 直播")
+        .subtitle("支持 BV 号、av 号、ep / ss 号、live:房间号，以及 bilibili.com / b23.tv 链接")
+        .width(LOGIN_MODAL_WIDTH)
+        .widget(Widget::Input {
+            id: "target".into(),
+            label: None,
+            value: String::new(),
+            placeholder: "BV1xx411c7mD / ep123456 / live:6 / https://b23.tv/…".into(),
+            secret: false,
+            action_id: None,
+        })
+        .submit_label("播放")
+        .cancel_label("取消")
+        .build()
+}
+
+// ---------------------------------------------------------------------------
+// Sources
+// ---------------------------------------------------------------------------
 
 pub fn sync_sources(authenticated: bool) -> HostCommand {
     let src = |id: &str, name: &str, subtitle: &str, search: bool, auth: bool| SourceDescriptor {
@@ -368,9 +897,207 @@ pub fn refresh_all_sources() -> Vec<HostCommand> {
     .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Widget helpers
+// ---------------------------------------------------------------------------
+
+fn cover_image(
+    url: &str,
+    width: f32,
+    aspect: f32,
+    caption: Option<String>,
+    action_id: Option<String>,
+) -> Widget {
+    let remote = cover_resource(Some(url));
+    let svg = remote.is_none().then(|| PLACEHOLDER_COVER_SVG.to_owned());
+    Widget::Image {
+        remote,
+        svg,
+        width: Some(width),
+        height: None,
+        aspect_ratio: Some(aspect),
+        radius: Some(POSTER_RADIUS),
+        caption,
+        action_id,
+    }
+}
+
+fn plain_label(text: impl Into<String>, muted: bool) -> Widget {
+    styled_label(text, muted, false, None, None)
+}
+
+fn styled_label(
+    text: impl Into<String>,
+    muted: bool,
+    bold: bool,
+    size: Option<f32>,
+    color: Option<Color>,
+) -> Widget {
+    Widget::Label {
+        text: text.into(),
+        muted,
+        mono: false,
+        color,
+        size,
+        bold,
+    }
+}
+
+fn status_label(text: impl Into<String>, alert: bool) -> Widget {
+    styled_label(
+        text,
+        !alert,
+        false,
+        None,
+        alert.then(|| Color::Hex(ALERT_HEX.to_owned())),
+    )
+}
+
+/// Wraps text widgets in a column; Iris boxes top-level modal labels, nested ones stay plain.
+fn note(children: Vec<Widget>) -> Widget {
+    Widget::Column {
+        children,
+        gap: Some(4.0),
+    }
+}
+
+fn button(
+    label: impl Into<String>,
+    action_id: &str,
+    icon: Option<&str>,
+    accent: bool,
+    tooltip: Option<&str>,
+) -> Widget {
+    Widget::Button {
+        label: label.into(),
+        action_id: action_id.to_owned(),
+        icon: icon.map(str::to_owned),
+        accent,
+        color: None,
+        disabled: false,
+        tooltip: tooltip.map(str::to_owned),
+    }
+}
+
+fn pill(label: impl Into<String>, action_id: impl Into<String>, accent: bool) -> ButtonSpec {
+    ButtonSpec {
+        label: label.into(),
+        action_id: action_id.into(),
+        icon: None,
+        accent,
+        color: None,
+        disabled: false,
+        tooltip: None,
+    }
+}
+
+fn icon_pill(label: &str, action_id: &str, icon: &str, accent: bool, tooltip: &str) -> ButtonSpec {
+    ButtonSpec {
+        icon: Some(icon.to_owned()),
+        ..tip(pill(label, action_id, accent), tooltip)
+    }
+}
+
+fn tip(spec: ButtonSpec, tooltip: impl Into<String>) -> ButtonSpec {
+    ButtonSpec {
+        tooltip: Some(tooltip.into()),
+        ..spec
+    }
+}
+
 fn opt(value: &str, label: &str) -> SelectOption {
     SelectOption {
         value: value.into(),
         label: label.into(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text helpers
+// ---------------------------------------------------------------------------
+
+fn format_duration(secs: f64) -> String {
+    let total = secs.round() as u64;
+    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+fn compact_count(n: usize) -> String {
+    if n >= 10_000 {
+        format!("{:.1}万", n as f64 / 10_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn caption_line(text: &str, max_units: usize) -> String {
+    let units = |c: char| if c.is_ascii() { 1 } else { 2 };
+    if text.chars().map(units).sum::<usize>() <= max_units {
+        return text.to_owned();
+    }
+    let budget = max_units.saturating_sub(2);
+    let mut used = 0;
+    let mut out = String::new();
+    for c in text.chars() {
+        let u = units(c);
+        if used + u > budget {
+            break;
+        }
+        used += u;
+        out.push(c);
+    }
+    out.truncate(out.trim_end().len());
+    out.push('…');
+    out
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// One line of display text: control characters become spaces, bidi controls are dropped,
+/// runs of spaces collapse, and the result is cut to `max_bytes` on a char boundary.
+pub(crate) fn sanitize_single_line(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_bytes));
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if is_bidi_control(ch) {
+            continue;
+        }
+        let mapped = if ch.is_control() || ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if mapped == ' ' {
+            if prev_space || out.is_empty() {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if out.len() + mapped.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(mapped);
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
     }
 }

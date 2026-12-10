@@ -1,9 +1,9 @@
 {
   "id": "community.bilibili",
   "name": "哔哩哔哩 (BiliSail)",
-  "version": "0.0.3",
+  "version": "0.1.0",
   "author": "Iris Community",
-  "description": "参考 BiliSail 接口设计的哔哩哔哩 Wasm 插件：支持扫码与 Cookie 登录、WBI 签名、推荐/热门/动态/收藏/番剧/历史/直播浏览、DASH 分轨选流、CC/AI 字幕转换、章节与实时弹幕。",
+  "description": "参考 BiliSail 接口设计的哔哩哔哩 Wasm 插件：海报墙片库（推荐/热门/动态/番剧/直播/收藏/历史/搜索）、侧栏正在播放与分P选集、状态栏与工具栏快捷入口、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕转换、章节与实时弹幕。",
   "protocol": 2,
   "abi": 2,
   "entry": "plugin.wasm",
@@ -16,10 +16,13 @@
     "notifications",
     "ui_sidebar",
     "ui_status",
+    "ui_toolbar",
     "ui_overlay",
     "ui_modal",
     "net_http"
   ],
+  "subscribe_events": ["media_closed"],
+  "settings_command_id": "settings",
   "network": {
     "net_public": true,
     "public_ports": [80, 443, 4480, 4482, 4483, 8000, 8080, 8082, 8090, 8443, 9000, 9102],
@@ -85,6 +88,32 @@
   ],
   "commands": [
     {
+      "id": "library",
+      "title": "哔哩哔哩：打开片库",
+      "subtitle": "浏览推荐、热门、动态、番剧、直播、收藏、历史与搜索",
+      "shortcut_hint": "o",
+      "context_menu": true
+    },
+    {
+      "id": "prev_part",
+      "title": "哔哩哔哩：上一P / 上一集",
+      "subtitle": "播放当前视频的上一个分P、剧集或合集条目",
+      "shortcut_hint": "q",
+      "context_menu": true
+    },
+    {
+      "id": "next_part",
+      "title": "哔哩哔哩：下一P / 下一集",
+      "subtitle": "播放当前视频的下一个分P、剧集或合集条目",
+      "shortcut_hint": "w",
+      "context_menu": true
+    },
+    {
+      "id": "settings",
+      "title": "哔哩哔哩：设置…",
+      "subtitle": "画质、编码、弹幕与账号"
+    },
+    {
       "id": "login",
       "title": "哔哩哔哩：扫码或 Cookie 登录…"
     },
@@ -94,11 +123,13 @@
     },
     {
       "id": "open_target",
-      "title": "哔哩哔哩：输入 BV / av / ep / 直播间号播放…"
+      "title": "哔哩哔哩：输入 BV / av / ep / 直播间号播放…",
+      "shortcut_hint": "u"
     },
     {
       "id": "toggle_danmaku",
       "title": "哔哩哔哩：开关弹幕叠加",
+      "shortcut_hint": "d",
       "context_menu": true
     },
     {

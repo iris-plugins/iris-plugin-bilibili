@@ -134,15 +134,15 @@ dependencies = [
 
 [[package]]
 name = "iris-api"
-version = "0.0.12"
-source = "git+https://github.com/Alpenl/iris.git?tag=v0.0.12#cdf572887593b6964337796159f589fdf8a50549"
+version = "0.0.25"
+source = "git+https://github.com/Alpenl/iris.git?tag=v0.0.25#3e1445a1b963e4b3aa4384f020ffeb39f91b466a"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "iris-plugin-bilibili"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "iris-plugin-sdk",
  "miniz_oxide",
@@ -155,8 +155,8 @@ dependencies = [
 
 [[package]]
 name = "iris-plugin-sdk"
-version = "0.0.12"
-source = "git+https://github.com/Alpenl/iris.git?tag=v0.0.12#cdf572887593b6964337796159f589fdf8a50549"
+version = "0.0.25"
+source = "git+https://github.com/Alpenl/iris.git?tag=v0.0.25#3e1445a1b963e4b3aa4384f020ffeb39f91b466a"
 dependencies = [
  "iris-api",
  "serde",

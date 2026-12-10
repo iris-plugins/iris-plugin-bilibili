@@ -177,6 +177,10 @@ pub(super) fn build_dash_media(
 
     let title = sanitize_text(&meta.title, 400);
     Ok(ResolvedMedia {
+        start_position_secs: None,
+        chapters: Vec::new(),
+        heat: Vec::new(),
+        skip: Vec::new(),
         stream: StreamSpec {
             source_id: (!meta.source_id.is_empty()).then(|| meta.source_id.clone()),
             entry_id: (!meta.entry_id.is_empty()).then(|| meta.entry_id.clone()),

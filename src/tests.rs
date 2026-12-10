@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 mod account_lifecycle;
 mod regressions;
+mod ui_redesign;
 
 impl crate::enhance::CidCache {
     pub(crate) fn len(&self) -> usize {
@@ -220,16 +221,18 @@ fn qr_login_dash_upos_selection_danmaku_and_bcc_subtitles_work_end_to_end() {
         br#"{"code":0,"data":{"url":"https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=abc123456","qrcode_key":"abc123456"}}"#,
     );
     assert!(plugin.windows[&Id(1)].qr.as_ref().unwrap().matrix.len() >= 29);
+    // The QR code lives in the login modal, polled by the modal's own timer.
     let has_auto_poll = qr_cmds.iter().any(|c| match c {
-        HostCommand::SetSidebar { panel: Some(p) } => {
-            p.timer
-                .as_ref()
-                .is_some_and(|t| t.action_id == "auto_poll_qr" && t.interval_ms == 2_000)
-                && p.sections.iter().any(|s| {
-                    s.widgets
-                        .iter()
-                        .any(|w| matches!(w, iris_plugin_sdk::api::Widget::PixelGrid { .. }))
-                })
+        HostCommand::OpenModal { modal } => {
+            modal.id == "bili.login"
+                && modal
+                    .timer
+                    .as_ref()
+                    .is_some_and(|t| t.action_id == "auto_modal_poll_qr" && t.interval_ms == 2_000)
+                && modal
+                    .widgets
+                    .iter()
+                    .any(|w| matches!(w, iris_plugin_sdk::api::Widget::PixelGrid { .. }))
         }
         _ => false,
     });
@@ -552,6 +555,11 @@ fn browse_deduplication_text_sanitization_and_allowed_port_ranking() {
 
     // 3. Disallowed MCDN ports are skipped in favor of allowed ports, and AAC is default alongside Hi-Res.
     let meta = playback::VideoMeta {
+        series_title: String::new(),
+        owner: String::new(),
+        cover: String::new(),
+        part_index: 1,
+        part_count: 1,
         bvid: "BV1TEST".into(),
         aid: 1,
         cid: 2,

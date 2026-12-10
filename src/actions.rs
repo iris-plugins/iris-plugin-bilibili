@@ -1,6 +1,11 @@
 //! Sidebar/command actions and modal submission handlers for `community.bilibili`.
 
-use crate::{BilibiliPlugin, HttpFlow, WindowState, auth::StoredSession, playback, ui, wbi};
+use crate::{
+    BilibiliPlugin, HttpFlow, WindowState,
+    auth::StoredSession,
+    library::{MODAL_LIBRARY, MODAL_LOGIN, MODAL_SETTINGS},
+    playback, ui, wbi,
+};
 use iris_plugin_sdk::{
     api::v2::{
         ErrorCode, HostCommand,
@@ -20,32 +25,28 @@ impl BilibiliPlugin {
         host: &mut impl Host,
         now_secs: u64,
     ) -> Result<Vec<HostCommand>, ErrorCode> {
+        if let Some(cmds) = self.library_action(state, id, host, now_secs) {
+            return Ok(cmds);
+        }
+        if let Some(cmds) = self.part_action(state, id) {
+            return Ok(cmds);
+        }
         let mut cmds = Vec::new();
         match id {
             "login" => {
-                cmds.push(HostCommand::OpenModal {
-                    modal: Box::new(ui::build_login_modal(state.qr.as_ref())),
-                });
+                // The QR code lives only in the login modal; fetch one as the modal opens.
+                if state.qr.is_none() && !state.qr_loading() {
+                    cmds.extend(self.start_qr(state, host));
+                }
+                cmds.push(self.login_modal(state));
             }
             "start_qr" | "modal_start_qr" => {
-                let open_modal = id == "modal_start_qr";
-                let flow = HttpFlow::QrGenerate { open_modal };
-                match self.start_http(
-                    state,
-                    "GET",
-                    "https://passport.bilibili.com/x/passport-login/web/qrcode/generate".into(),
-                    true,
-                    None,
-                    HttpFlow::QrGenerate { open_modal },
-                    host,
-                ) {
-                    Ok(()) => cmds.push(ui::toast("正在获取哔哩哔哩扫码登录二维码…")),
-                    Err(e) => cmds.extend(self.fail_http_flow(state, &flow, e)),
-                }
+                cmds.extend(self.start_qr(state, host));
+                cmds.push(self.login_modal(state));
             }
             "poll_qr" | "modal_poll_qr" | "auto_poll_qr" | "auto_modal_poll_qr" => {
                 let manual = matches!(id, "poll_qr" | "modal_poll_qr");
-                let open_modal = matches!(id, "modal_poll_qr" | "auto_modal_poll_qr");
+                let open_modal = true;
                 let in_flight = state
                     .http_jobs
                     .values()
@@ -87,7 +88,7 @@ impl BilibiliPlugin {
                 }
             }
             "logout" => {
-                cmds.extend(self.reset_account(state, host));
+                cmds.extend(self.reset_account(state, host, now_secs));
                 state.submit_logout_secret(self.account_epoch, host);
                 cmds.extend(self.maybe_sync_sources());
                 cmds.push(ui::toast("已退出哔哩哔哩账号"));
@@ -97,16 +98,15 @@ impl BilibiliPlugin {
                     modal: Box::new(ui::build_target_modal()),
                 });
             }
-            "open_quick_target" => {
+            "quick_open" | "open_quick_target" => {
                 let raw = value.unwrap_or_default();
-                if let Some(url) = wbi::canonical_target_url(&raw) {
-                    cmds.push(ui::toast(format!(
-                        "可通过「打开网络地址 (Ctrl+U)」输入 {url} 直接播放，或在源搜索框检索"
-                    )));
-                } else {
-                    cmds.push(ui::toast("未识别有效的 BV / av / ep / 直播间号"));
-                }
+                cmds.extend(self.quick_open(state, &raw, host, now_secs));
             }
+            "settings" => {
+                state.settings_open = true;
+                cmds.push(self.settings_modal());
+            }
+            "focus_parts" => cmds.push(Self::focus_sidebar()),
             "toggle_danmaku" | "set_danmaku_enabled" => {
                 self.prefs.danmaku_enabled = match value.as_deref() {
                     Some("true") => true,
@@ -126,20 +126,21 @@ impl BilibiliPlugin {
                     cmds.push(ui::toast("哔哩哔哩弹幕已关闭"));
                 }
                 cmds.extend(self.sync_ui(state));
+                cmds.extend(self.settings_refresh(state));
             }
             "set_danmaku_opacity" => {
                 if let Some(v) = value.and_then(|s| s.parse::<f64>().ok()) {
                     self.prefs.danmaku_opacity = (v.round() as i32).clamp(20, 100) as u8;
                     self.persist_prefs(host);
                     cmds.extend(self.push_danmaku_window(state, host));
-                    cmds.extend(self.sync_ui(state));
+                    cmds.extend(self.settings_refresh(state));
                 }
             }
             "set_preferred_qn" => {
                 if let Some(qn) = value.and_then(|s| s.parse::<u32>().ok()) {
                     self.prefs.preferred_qn = qn;
                     self.persist_prefs(host);
-                    cmds.extend(self.sync_ui(state));
+                    cmds.extend(self.settings_refresh(state));
                     cmds.push(ui::toast(format!(
                         "默认最高画质已设为 {}",
                         playback::qn_label(qn)
@@ -150,7 +151,7 @@ impl BilibiliPlugin {
                 if let Some(c) = value.filter(|c| matches!(c.as_str(), "hevc" | "av1" | "avc")) {
                     self.prefs.preferred_codec = c.clone();
                     self.persist_prefs(host);
-                    cmds.extend(self.sync_ui(state));
+                    cmds.extend(self.settings_refresh(state));
                     cmds.push(ui::toast(format!(
                         "首选视频编码已设为 {}",
                         c.to_uppercase()
@@ -174,15 +175,80 @@ impl BilibiliPlugin {
         Ok(cmds)
     }
 
+    fn start_qr(&self, state: &mut WindowState, host: &mut impl Host) -> Vec<HostCommand> {
+        let flow = HttpFlow::QrGenerate { open_modal: true };
+        match self.start_http(
+            state,
+            "GET",
+            "https://passport.bilibili.com/x/passport-login/web/qrcode/generate".into(),
+            true,
+            None,
+            HttpFlow::QrGenerate { open_modal: true },
+            host,
+        ) {
+            Ok(()) => {
+                state.qr = None;
+                Vec::new()
+            }
+            Err(e) => self.fail_http_flow(state, &flow, e),
+        }
+    }
+
+    pub(crate) fn login_modal(&self, state: &WindowState) -> HostCommand {
+        HostCommand::OpenModal {
+            modal: Box::new(ui::build_login_modal(state.qr.as_ref(), state.qr_loading())),
+        }
+    }
+
+    fn settings_modal(&self) -> HostCommand {
+        HostCommand::OpenModal {
+            modal: Box::new(ui::build_settings_modal(&self.session, &self.prefs)),
+        }
+    }
+
+    /// Re-renders the settings modal after a change, if it is open.
+    pub(crate) fn settings_refresh(&self, state: &WindowState) -> Vec<HostCommand> {
+        if state.settings_open {
+            vec![self.settings_modal()]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(crate) fn handle_modal_submit(
         &mut self,
         state: &mut WindowState,
         modal_id: &str,
         values: &BTreeMap<String, String>,
         host: &mut impl Host,
+        now_secs: u64,
     ) -> Result<Vec<HostCommand>, ErrorCode> {
         match modal_id {
-            "bili.login" => {
+            MODAL_SETTINGS => {
+                state.settings_open = false;
+                Ok(vec![HostCommand::CloseModal {
+                    id: Some(MODAL_SETTINGS.into()),
+                }])
+            }
+            MODAL_LIBRARY => {
+                let query = values.get("q").map(String::as_str).unwrap_or("").trim();
+                if wbi::parse_target(query).is_some() {
+                    state.library.open = false;
+                    return Ok(vec![
+                        HostCommand::OpenSourceEntry {
+                            source_id: "recommend".into(),
+                            entry_id: query.to_owned(),
+                            variant: None,
+                            title: None,
+                        },
+                        HostCommand::CloseModal {
+                            id: Some(MODAL_LIBRARY.into()),
+                        },
+                    ]);
+                }
+                Ok(self.library_search(state, query, host, now_secs))
+            }
+            MODAL_LOGIN => {
                 let raw = values.get("cookie").map(String::as_str).unwrap_or("");
                 let parsed = match StoredSession::parse_cookie_input(raw, &self.session.buvid3) {
                     Ok(s) => s,
@@ -210,18 +276,21 @@ impl BilibiliPlugin {
                     .map(String::as_str)
                     .unwrap_or("")
                     .trim();
-                let Some(url) = wbi::canonical_target_url(target) else {
+                if wbi::parse_target(target).is_none() {
                     return Ok(vec![ui::toast(
                         "请输入有效的 BV / av / ep / 直播间号或链接",
                     )]);
-                };
+                }
                 Ok(vec![
+                    HostCommand::OpenSourceEntry {
+                        source_id: "recommend".into(),
+                        entry_id: target.to_owned(),
+                        variant: None,
+                        title: None,
+                    },
                     HostCommand::CloseModal {
                         id: Some("bili.open_target".into()),
                     },
-                    ui::toast(format!(
-                        "可通过「打开网络地址 (Ctrl+U)」输入 {url} 直接播放，或在源搜索框检索 {target}"
-                    )),
                 ])
             }
             _ => Ok(Vec::new()),

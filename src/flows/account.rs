@@ -1,7 +1,7 @@
 //! Account flows (`Nav` WBI refresh, QR code login generation and polling) for `community.bilibili`.
 
 use crate::{
-    BilibiliPlugin, HttpFlow, WindowState,
+    BilibiliPlugin, BrowseReply, HttpFlow, WindowState,
     auth::{self, QrPollOutcome},
     ui,
 };
@@ -48,10 +48,12 @@ impl BilibiliPlugin {
                 let mut replayed_sources = std::collections::BTreeSet::new();
                 let pending = std::mem::take(&mut state.pending_wbi_browse);
                 for item in pending {
-                    replayed_sources.insert(item.source_id.clone());
+                    if matches!(item.reply, BrowseReply::Host(_)) {
+                        replayed_sources.insert(item.source_id.clone());
+                    }
                     cmds.extend(self.begin_browse(
                         state,
-                        item.request_id,
+                        item.reply,
                         item.source_id,
                         item.folder_id,
                         item.cursor,
@@ -103,9 +105,7 @@ impl BilibiliPlugin {
                 }
                 cmds.extend(self.sync_ui(state));
                 if open_modal {
-                    cmds.push(HostCommand::OpenModal {
-                        modal: Box::new(ui::build_login_modal(state.qr.as_ref())),
-                    });
+                    cmds.push(self.login_modal(state));
                 }
                 cmds
             }
@@ -114,13 +114,17 @@ impl BilibiliPlugin {
                     state.qr = Some(qr);
                     let mut cmds = self.sync_ui(state);
                     if open_modal {
-                        cmds.push(HostCommand::OpenModal {
-                            modal: Box::new(ui::build_login_modal(state.qr.as_ref())),
-                        });
+                        cmds.push(self.login_modal(state));
                     }
                     cmds
                 }
-                Err(msg) => vec![ui::toast(msg)],
+                Err(msg) => {
+                    let mut cmds = vec![ui::toast(msg)];
+                    if open_modal {
+                        cmds.push(self.login_modal(state));
+                    }
+                    cmds
+                }
             },
             HttpFlow::QrPoll {
                 account_epoch,
@@ -140,9 +144,7 @@ impl BilibiliPlugin {
                         if manual || changed {
                             cmds.extend(self.sync_ui(state));
                             if open_modal {
-                                cmds.push(HostCommand::OpenModal {
-                                    modal: Box::new(ui::build_login_modal(state.qr.as_ref())),
-                                });
+                                cmds.push(self.login_modal(state));
                             }
                         }
                         if manual {
@@ -154,9 +156,7 @@ impl BilibiliPlugin {
                         state.qr = None;
                         let mut cmds = self.sync_ui(state);
                         if open_modal {
-                            cmds.push(HostCommand::OpenModal {
-                                modal: Box::new(ui::build_login_modal(state.qr.as_ref())),
-                            });
+                            cmds.push(self.login_modal(state));
                         }
                         cmds.push(ui::toast(hint));
                         cmds

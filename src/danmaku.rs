@@ -174,6 +174,8 @@ pub fn cues_for_window(
             duration_ms: WireU64(dur),
             layout: item.layout.clone(),
             content: CueContent::Text {
+                opacity: None,
+                bg: None,
                 text: item.text.clone(),
                 size: item.size,
                 color,

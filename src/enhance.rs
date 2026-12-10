@@ -305,6 +305,7 @@ impl BilibiliPlugin {
     ) {
         let val = (meta.bvid.clone(), meta.aid, meta.cid);
         state.last_resolved_cid = Some(val.clone());
+        state.stash_now_playing(crate::library::NowPlaying::from_meta(meta));
         for key in [
             meta.entry_id.as_str(),
             meta.bvid.as_str(),

@@ -149,6 +149,7 @@ impl BilibiliPlugin {
             ) {
                 Ok(media) => {
                     state.last_resolved_cid = None;
+                    state.stash_now_playing(crate::library::NowPlaying::live(room_id));
                     vec![HostCommand::ResolveStream {
                         request_id,
                         media: Box::new(media),

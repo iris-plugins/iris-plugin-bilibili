@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod danmaku;
 mod enhance;
 mod flows;
+mod library;
 pub mod playback;
 pub mod qr;
 pub mod ui;
@@ -31,8 +32,24 @@ use playback::VideoMeta;
 use std::collections::{BTreeMap, BTreeSet};
 use wbi::BiliTarget;
 
+/// Where a catalog browse answers: the host's Sources sidebar, or the plugin's library modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BrowseReply {
+    Host(Id),
+    Library(u64),
+}
+
+impl BrowseReply {
+    pub(crate) fn host_request(self) -> Option<Id> {
+        match self {
+            Self::Host(id) => Some(id),
+            Self::Library(_) => None,
+        }
+    }
+}
+
 pub(crate) struct PendingWbiBrowse {
-    pub request_id: Id,
+    pub reply: BrowseReply,
     pub source_id: String,
     pub folder_id: Option<String>,
     pub cursor: Option<String>,
@@ -64,7 +81,7 @@ pub(crate) enum HttpFlow {
     },
     Browse {
         account_epoch: u64,
-        request_id: Id,
+        reply: BrowseReply,
         source_id: String,
         kind: BrowseKind,
         retried_wbi: bool,
@@ -180,6 +197,11 @@ pub(crate) struct WindowState {
     pub last_resolved_cid: Option<(String, u64, u64)>,
     pub needs_wbi_player_v2: bool,
     pub danmaku: Vec<DanmakuItem>,
+    pub library: library::LibraryView,
+    pub now_playing: Option<library::NowPlaying>,
+    pub resolved_np: Vec<library::NowPlaying>,
+    pub np_serial: u64,
+    pub settings_open: bool,
 }
 
 #[derive(Default)]
@@ -275,18 +297,21 @@ impl BilibiliPlugin {
                     }
                     state.generation = generation;
                 }
-                let mut commands = self.flush_account_reset(&mut state, Some(&body), host);
+                let mut commands =
+                    self.flush_account_reset(&mut state, Some(&body), host, now_secs);
                 let cancelled_request = match &*body {
                     HostEvent::RequestCancelled { request_id } => Some(*request_id),
                     _ => None,
                 };
                 for browse in interrupted_browses {
-                    if Some(browse.request_id) == cancelled_request {
+                    if cancelled_request.is_some()
+                        && browse.reply.host_request() == cancelled_request
+                    {
                         continue;
                     }
                     commands.extend(self.begin_browse(
                         &mut state,
-                        browse.request_id,
+                        browse.reply,
                         browse.source_id,
                         browse.folder_id,
                         browse.cursor,
@@ -334,13 +359,7 @@ impl BilibiliPlugin {
     }
 
     pub(crate) fn sync_ui(&self, state: &WindowState) -> Vec<HostCommand> {
-        ui::sync_window_ui(
-            &self.session,
-            &self.prefs,
-            state.qr.as_ref(),
-            state.active_cid,
-            state.danmaku.len(),
-        )
+        ui::window_commands(&self.session, &self.prefs, state)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -436,7 +455,7 @@ impl BilibiliPlugin {
             HostEvent::RequestCancelled { request_id } => {
                 state
                     .pending_wbi_browse
-                    .retain(|p| p.request_id != request_id);
+                    .retain(|p| p.reply != BrowseReply::Host(request_id));
                 state
                     .pending_wbi_playurl
                     .retain(|p| p.request_id != request_id);
@@ -465,7 +484,16 @@ impl BilibiliPlugin {
                 query,
                 filters,
             } => Ok(self.begin_browse(
-                state, request_id, source_id, folder_id, page, query, filters, false, 0, host,
+                state,
+                BrowseReply::Host(request_id),
+                source_id,
+                folder_id,
+                page,
+                query,
+                filters,
+                false,
+                0,
+                host,
                 now_secs,
             )),
             HostEvent::SourceResolve {
@@ -500,6 +528,19 @@ impl BilibiliPlugin {
                             .flatten()
                     });
                 state.last_resolved_cid = None;
+                let live = snapshot.is_live
+                    || snapshot
+                        .uri
+                        .as_deref()
+                        .and_then(wbi::parse_plugin_uri)
+                        .is_some_and(|(_, entry)| {
+                            matches!(wbi::parse_target(&entry), Some(BiliTarget::LiveRoom(_)))
+                        });
+                state.adopt_now_playing(
+                    resolved.as_ref().map(|(_, _, cid)| *cid),
+                    live,
+                    snapshot.title.as_deref(),
+                );
                 if let Some((bvid, aid, cid)) = resolved {
                     state.active_cid = Some(cid);
                     state.active_bvid = bvid.clone();
@@ -509,9 +550,16 @@ impl BilibiliPlugin {
                             self.fetch_enhancements(state, media, &bvid, aid, cid, host, now_secs),
                         );
                     }
-                    cmds.extend(self.sync_ui(state));
                 }
+                cmds.extend(self.sync_ui(state));
                 Ok(cmds)
+            }
+            HostEvent::MediaClosed { .. } => {
+                if state.now_playing.take().is_some() {
+                    Ok(self.sync_ui(state))
+                } else {
+                    Ok(Vec::new())
+                }
             }
             HostEvent::OverlayWindowChanged {
                 media,
@@ -528,14 +576,16 @@ impl BilibiliPlugin {
                 self.handle_action(state, &id, value, host, now_secs)
             }
             HostEvent::ModalSubmit { id, values } => {
-                self.handle_modal_submit(state, &id, &values, host)
+                self.handle_modal_submit(state, &id, &values, host, now_secs)
             }
             HostEvent::ModalCancel { id } => {
-                if id == "bili.login" && state.qr.take().is_some() {
-                    Ok(self.sync_ui(state))
-                } else {
-                    Ok(Vec::new())
+                match id.as_str() {
+                    library::MODAL_LOGIN => state.qr = None,
+                    library::MODAL_LIBRARY => state.library.open = false,
+                    library::MODAL_SETTINGS => state.settings_open = false,
+                    _ => {}
                 }
+                Ok(Vec::new())
             }
             _ => Ok(Vec::new()),
         }

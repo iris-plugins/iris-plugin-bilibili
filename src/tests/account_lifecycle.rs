@@ -608,6 +608,11 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
     for i in 0..150u64 {
         let bvid = format!("BV1zz411c{:03}", i);
         let meta = playback::VideoMeta {
+            series_title: String::new(),
+            owner: String::new(),
+            cover: String::new(),
+            part_index: 1,
+            part_count: 1,
             bvid: bvid.clone(),
             aid: 10_000 + i,
             cid: 20_000 + i,
@@ -623,6 +628,11 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
 
     // Resolve a plain `BV...` catalog item and a Bangumi `ep:...` item after `ugc:` saturation.
     let bv_meta = playback::VideoMeta {
+        series_title: String::new(),
+        owner: String::new(),
+        cover: String::new(),
+        part_index: 1,
+        part_count: 1,
         bvid: "BV1AA411c7mD".into(),
         aid: 501,
         cid: 601,
@@ -635,6 +645,11 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
     plugin.remember_cid(&mut dummy_state, &bv_meta, "BV1AA411c7mD");
 
     let ep_meta = playback::VideoMeta {
+        series_title: String::new(),
+        owner: String::new(),
+        cover: String::new(),
+        part_index: 1,
+        part_count: 1,
         bvid: "BV1BB411c7mD".into(),
         aid: 502,
         cid: 602,

@@ -42,6 +42,7 @@ pub fn parse_browse_response(
     let code = json.get("code").and_then(Value::as_i64).unwrap_or(-1);
     if code == -101 {
         return Ok(SourcePage {
+            breadcrumbs: Vec::new(),
             source_id: source_id.into(),
             folder_id: None,
             parent_id: None,
@@ -97,6 +98,7 @@ pub fn parse_browse_response(
         } => {
             title = format!("搜索：{keyword}");
             filters.push(SourceFilter {
+                required: false,
                 id: "search_type".into(),
                 label: "类型".into(),
                 selected: Some(search_type.clone()),
@@ -108,6 +110,7 @@ pub fn parse_browse_response(
                 ],
             });
             filters.push(SourceFilter {
+                required: false,
                 id: "order".into(),
                 label: "排序".into(),
                 selected: Some(order.clone()),
@@ -135,6 +138,7 @@ pub fn parse_browse_response(
         BrowseKind::Popular { tab, page_num } => {
             title = "B站 · 热门与排行".into();
             filters.push(SourceFilter {
+                required: false,
                 id: "tab".into(),
                 label: "榜单".into(),
                 selected: Some(tab.clone()),
@@ -215,6 +219,11 @@ pub fn parse_browse_response(
                             (true, true) => None,
                         };
                         entries.push(SourceEntry {
+                            badge: None,
+                            description: None,
+                            watched_ratio: None,
+                            actions: Vec::new(),
+                            playable_folder: false,
                             id: format!("ep:{epid}"),
                             name: strip_em(ep_title),
                             kind: SourceEntryKind::Video,
@@ -239,6 +248,11 @@ pub fn parse_browse_response(
                             .filter(|s| !s.is_empty())
                             .unwrap_or("合集更新");
                         entries.push(SourceEntry {
+                            badge: None,
+                            description: None,
+                            watched_ratio: None,
+                            actions: Vec::new(),
+                            playable_folder: false,
                             id: format!("av{aid}"),
                             name: strip_em(title_text),
                             kind: SourceEntryKind::Video,
@@ -282,6 +296,11 @@ pub fn parse_browse_response(
                     }
                     let count = f.get("media_count").and_then(Value::as_u64).unwrap_or(0);
                     entries.push(SourceEntry {
+                        badge: None,
+                        description: None,
+                        watched_ratio: None,
+                        actions: Vec::new(),
+                        playable_folder: false,
                         id: format!("fav:{id}"),
                         name: name.to_owned(),
                         kind: SourceEntryKind::Folder,
@@ -325,6 +344,11 @@ pub fn parse_browse_response(
                         .unwrap_or("");
                     let page_cnt = m.get("page").and_then(Value::as_u64).unwrap_or(1);
                     entries.push(SourceEntry {
+                        badge: None,
+                        description: None,
+                        watched_ratio: None,
+                        actions: Vec::new(),
+                        playable_folder: false,
                         id: if page_cnt > 1 {
                             format!("ugc:{bvid}")
                         } else {
@@ -425,6 +449,11 @@ pub fn parse_browse_response(
                         format!("{idx_title} · {long_title}")
                     };
                     entries.push(SourceEntry {
+                        badge: None,
+                        description: None,
+                        watched_ratio: None,
+                        actions: Vec::new(),
+                        playable_folder: false,
                         id: format!("ep:{ep_id}"),
                         name,
                         kind: SourceEntryKind::Video,
@@ -467,6 +496,11 @@ pub fn parse_browse_response(
                     let page_no = p.get("page").and_then(Value::as_u64).unwrap_or(1);
                     let part = p.get("part").and_then(Value::as_str).unwrap_or("");
                     entries.push(SourceEntry {
+                        badge: None,
+                        description: None,
+                        watched_ratio: None,
+                        actions: Vec::new(),
+                        playable_folder: false,
                         id: format!("ugc:{bvid}:{cid}"),
                         name: if part.is_empty() {
                             format!("P{page_no}")
@@ -522,6 +556,11 @@ pub fn parse_browse_response(
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     entries.push(SourceEntry {
+                        badge: None,
+                        description: None,
+                        watched_ratio: None,
+                        actions: Vec::new(),
+                        playable_folder: false,
                         id,
                         name,
                         kind: SourceEntryKind::Video,
@@ -565,6 +604,7 @@ pub fn parse_browse_response(
                 opts.push(opt("following", "关注开播"));
             }
             filters.push(SourceFilter {
+                required: false,
                 id: "tab".into(),
                 label: "频道".into(),
                 selected: Some(tab.clone()),
@@ -598,6 +638,11 @@ pub fn parse_browse_response(
                         .and_then(Value::as_str)
                         .unwrap_or("直播");
                     entries.push(SourceEntry {
+                        badge: None,
+                        description: None,
+                        watched_ratio: None,
+                        actions: Vec::new(),
+                        playable_folder: false,
                         id: format!("live:{room_id}"),
                         name: strip_em(room_title),
                         kind: SourceEntryKind::Video,
@@ -639,6 +684,7 @@ pub fn parse_browse_response(
     let title = sanitize_text(&title, 240);
     finalize_page_entries(&mut entries)?;
     Ok(SourcePage {
+        breadcrumbs: Vec::new(),
         source_id: source_id.into(),
         folder_id,
         parent_id,

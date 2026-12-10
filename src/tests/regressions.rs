@@ -12,6 +12,11 @@ fn capped_dash_variants_include_the_preferred_or_explicit_selection() {
         })
         .collect();
     let meta = playback::VideoMeta {
+        series_title: String::new(),
+        owner: String::new(),
+        cover: String::new(),
+        part_index: 1,
+        part_count: 1,
         bvid: "BV1xx411c7mD".into(),
         aid: 1,
         cid: 1,
@@ -523,6 +528,11 @@ fn browse_403_waits_for_nav_before_retrying_with_fresh_wbi_signature() {
 #[test]
 fn dash_preserves_hires_and_dolby_audio_even_with_three_aac_tracks() {
     let meta = playback::VideoMeta {
+        series_title: String::new(),
+        owner: String::new(),
+        cover: String::new(),
+        part_index: 1,
+        part_count: 1,
         bvid: "BV1audio".into(),
         aid: 1,
         cid: 1,

@@ -4,8 +4,8 @@ mod account;
 mod resolve;
 
 use crate::{
-    ActiveHttp, BilibiliPlugin, HttpFlow, PendingWbiBrowse, WindowState, auth::WbiKeys, catalog,
-    danmaku, ui,
+    ActiveHttp, BilibiliPlugin, BrowseReply, HttpFlow, PendingWbiBrowse, WindowState,
+    auth::WbiKeys, catalog, danmaku, ui,
 };
 use iris_plugin_sdk::{
     api::v2::{
@@ -27,7 +27,7 @@ impl BilibiliPlugin {
     pub(super) fn begin_browse(
         &self,
         state: &mut WindowState,
-        request_id: Id,
+        reply: BrowseReply,
         source_id: String,
         folder_id: Option<String>,
         cursor: Option<String>,
@@ -62,6 +62,9 @@ impl BilibiliPlugin {
             {
                 state.browse_page = None;
             }
+            let BrowseReply::Host(request_id) = reply else {
+                return self.browse_failed(state, reply, "目录分页已失效，请刷新目录".into());
+            };
             return match result {
                 Ok(page) => vec![HostCommand::ProvideSourcePage {
                     request_id,
@@ -73,7 +76,9 @@ impl BilibiliPlugin {
                 }],
             };
         }
-        state.browse_page = None;
+        if matches!(reply, BrowseReply::Host(_)) {
+            state.browse_page = None;
+        }
         let plan = match catalog::plan_browse(
             &source_id,
             folder_id.as_deref(),
@@ -93,10 +98,7 @@ impl BilibiliPlugin {
                         message: "bilibili: system wall clock unavailable (now_ms == 0); refusing to WBI-sign browse request".into(),
                     });
                 }
-                cmds.push(HostCommand::SourceError {
-                    request_id,
-                    message,
-                });
+                cmds.extend(self.browse_failed(state, reply, message));
                 return cmds;
             }
         };
@@ -107,11 +109,14 @@ impl BilibiliPlugin {
                         level: LogLevel::Error,
                         message: "bilibili: system wall clock unavailable (now_ms == 0); refusing to WBI-sign browse request".into(),
                     },
-                    HostCommand::SourceError {
-                        request_id,
-                        message: "系统时钟不可用，无法生成 B站 WBI 签名".into(),
-                    },
-                ];
+                ]
+                .into_iter()
+                .chain(self.browse_failed(
+                    state,
+                    reply,
+                    "系统时钟不可用，无法生成 B站 WBI 签名".into(),
+                ))
+                .collect();
             }
             if retried_wbi {
                 let message = if plan.needs_mid {
@@ -119,20 +124,18 @@ impl BilibiliPlugin {
                 } else {
                     "获取 B站 WBI 签名密钥失败，请稍后重试"
                 };
-                return vec![HostCommand::SourceError {
-                    request_id,
-                    message: message.into(),
-                }];
+                return self.browse_failed(state, reply, message.into());
             }
             if let Err(e) = self.ensure_nav_in_flight(state, host) {
-                return vec![HostCommand::SourceError {
-                    request_id,
-                    message: format!("刷新 B站账号/WBI 状态失败：{}", error_message(e)),
-                }];
+                return self.browse_failed(
+                    state,
+                    reply,
+                    format!("刷新 B站账号/WBI 状态失败：{}", error_message(e)),
+                );
             }
             if state.pending_wbi_browse.len() < 8 {
                 state.pending_wbi_browse.push(PendingWbiBrowse {
-                    request_id,
+                    reply,
                     source_id,
                     folder_id,
                     cursor,
@@ -143,10 +146,11 @@ impl BilibiliPlugin {
                 });
                 return Vec::new();
             }
-            return vec![HostCommand::SourceError {
-                request_id,
-                message: "待重试的 B站 目录请求过多，请稍后重试".into(),
-            }];
+            return self.browse_failed(
+                state,
+                reply,
+                "待重试的 B站 目录请求过多，请稍后重试".into(),
+            );
         }
         let used_mixin = self.wbi.mixin();
         if let Err(e) = self.start_http(
@@ -154,10 +158,10 @@ impl BilibiliPlugin {
             "GET",
             plan.url,
             true,
-            Some(request_id),
+            reply.host_request(),
             HttpFlow::Browse {
                 account_epoch: self.account_epoch,
-                request_id,
+                reply,
                 source_id,
                 kind: plan.kind,
                 retried_wbi,
@@ -170,12 +174,35 @@ impl BilibiliPlugin {
             },
             host,
         ) {
-            return vec![HostCommand::SourceError {
-                request_id,
-                message: format!("无法发起目录请求：{}", error_message(e)),
-            }];
+            return self.browse_failed(
+                state,
+                reply,
+                format!("无法发起目录请求：{}", error_message(e)),
+            );
         }
         Vec::new()
+    }
+
+    /// Answers a failed browse: a `SourceError` for the host, an inline error for the library.
+    pub(crate) fn browse_failed(
+        &self,
+        state: &mut WindowState,
+        reply: BrowseReply,
+        message: String,
+    ) -> Vec<HostCommand> {
+        match reply {
+            BrowseReply::Host(request_id) => vec![HostCommand::SourceError {
+                request_id,
+                message,
+            }],
+            BrowseReply::Library(ticket) => {
+                if state.library.fail(ticket, message) {
+                    self.library_refresh(state)
+                } else {
+                    Vec::new()
+                }
+            }
+        }
     }
 
     pub(crate) fn persist_prefs(&self, host: &mut impl Host) {
@@ -222,7 +249,11 @@ impl BilibiliPlugin {
                 if !nav_pending_mid {
                     let _ = self.ensure_nav_in_flight(state, host);
                 }
+                if state.library.open {
+                    cmds.extend(self.library_load(state, false, host, now_secs));
+                }
                 cmds.extend(self.sync_ui(state));
+                cmds.extend(self.settings_refresh(state));
                 cmds.extend(self.maybe_sync_sources());
                 if close_modal {
                     cmds.push(HostCommand::CloseModal {
@@ -360,22 +391,32 @@ impl BilibiliPlugin {
         match flow {
             HttpFlow::Nav { .. } => {
                 let message = format!("刷新 B站 WBI 签名密钥失败 ({})", error_message(code));
-                std::mem::take(&mut state.pending_wbi_browse)
-                    .into_iter()
-                    .map(|item| item.request_id)
-                    .chain(
-                        std::mem::take(&mut state.pending_wbi_playurl)
-                            .into_iter()
-                            .map(|item| item.request_id),
-                    )
-                    .map(|request_id| HostCommand::SourceError {
-                        request_id,
-                        message: message.clone(),
-                    })
-                    .collect()
+                let mut cmds = Vec::new();
+                for item in std::mem::take(&mut state.pending_wbi_browse) {
+                    cmds.extend(self.browse_failed(state, item.reply, message.clone()));
+                }
+                cmds.extend(
+                    std::mem::take(&mut state.pending_wbi_playurl)
+                        .into_iter()
+                        .map(|item| HostCommand::SourceError {
+                            request_id: item.request_id,
+                            message: message.clone(),
+                        }),
+                );
+                cmds
             }
-            HttpFlow::Browse { request_id, .. }
-            | HttpFlow::ShortRedirect { request_id, .. }
+            HttpFlow::Browse { reply, .. } => {
+                let message = if code == ErrorCode::Denied {
+                    format!(
+                        "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
+                        error_message(code)
+                    )
+                } else {
+                    format!("哔哩哔哩网络请求失败 ({})", error_message(code))
+                };
+                self.browse_failed(state, *reply, message)
+            }
+            HttpFlow::ShortRedirect { request_id, .. }
             | HttpFlow::ResolveView { request_id, .. }
             | HttpFlow::ResolveSeason { request_id, .. }
             | HttpFlow::ResolveVodPlay { request_id, .. }
@@ -496,7 +537,7 @@ impl BilibiliPlugin {
             }
             HttpFlow::Browse {
                 account_epoch,
-                request_id,
+                reply,
                 source_id,
                 kind,
                 retried_wbi,
@@ -508,29 +549,31 @@ impl BilibiliPlugin {
                 empty_hops,
             } => {
                 if account_epoch != self.account_epoch {
-                    return vec![HostCommand::SourceError {
-                        request_id,
-                        message: "账号状态已变更，请刷新目录重试".into(),
-                    }];
+                    return self.browse_failed(
+                        state,
+                        reply,
+                        "账号状态已变更，请刷新目录重试".into(),
+                    );
                 }
                 if json.get("code").and_then(Value::as_i64) == Some(-403) && !retried_wbi {
                     let current_mixin = self.wbi.mixin();
                     if current_mixin.is_some() && current_mixin != used_mixin {
                         return self.begin_browse(
-                            state, request_id, source_id, folder_id, cursor, query, filters, true,
+                            state, reply, source_id, folder_id, cursor, query, filters, true,
                             empty_hops, host, now_secs,
                         );
                     }
                     self.wbi = WbiKeys::default();
                     if let Err(e) = self.ensure_nav_in_flight(state, host) {
-                        return vec![HostCommand::SourceError {
-                            request_id,
-                            message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
-                        }];
+                        return self.browse_failed(
+                            state,
+                            reply,
+                            format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
+                        );
                     }
                     if state.pending_wbi_browse.len() < 8 {
                         state.pending_wbi_browse.push(PendingWbiBrowse {
-                            request_id,
+                            reply,
                             source_id,
                             folder_id,
                             cursor,
@@ -541,73 +584,96 @@ impl BilibiliPlugin {
                         });
                         return Vec::new();
                     }
-                    return vec![HostCommand::SourceError {
-                        request_id,
-                        message: "待重试的 B站 目录请求过多，请稍后重试".into(),
-                    }];
+                    return self.browse_failed(
+                        state,
+                        reply,
+                        "待重试的 B站 目录请求过多，请稍后重试".into(),
+                    );
                 }
                 let requires_auth = kind.requires_auth();
-                match catalog::parse_browse_response(
+                let mut page = match catalog::parse_browse_response(
                     &source_id,
                     &kind,
                     json,
                     self.session.is_authenticated(),
                 ) {
-                    Ok(mut page) => {
-                        // Authentication and root pages must echo the same view identity.
-                        page.folder_id = folder_id.clone();
-                        catalog::dedup_browse_page(
-                            &mut state.browse_seen,
-                            &mut state.browse_cursors,
-                            &source_id,
-                            folder_id.as_deref(),
-                            query.as_deref(),
-                            &filters,
-                            cursor.as_deref(),
-                            &mut page,
-                        );
+                    Ok(page) => page,
+                    Err(message) => return self.browse_failed(state, reply, message),
+                };
+                // Authentication and root pages must echo the same view identity.
+                page.folder_id = folder_id.clone();
+                let request_id = match reply {
+                    BrowseReply::Host(request_id) => request_id,
+                    BrowseReply::Library(ticket) => {
                         if page.entries.is_empty()
                             && let Some(next_cursor) = page.next_page.clone()
+                            && empty_hops < MAX_EMPTY_BROWSE_HOPS
                         {
-                            if empty_hops < MAX_EMPTY_BROWSE_HOPS {
-                                return self.begin_browse(
-                                    state,
-                                    request_id,
-                                    source_id,
-                                    folder_id,
-                                    Some(next_cursor),
-                                    query,
-                                    filters,
-                                    retried_wbi,
-                                    empty_hops + 1,
-                                    host,
-                                    now_secs,
-                                );
-                            }
-                            page.next_page = None;
+                            return self.begin_browse(
+                                state,
+                                reply,
+                                source_id,
+                                folder_id,
+                                Some(next_cursor),
+                                query,
+                                filters,
+                                retried_wbi,
+                                empty_hops + 1,
+                                host,
+                                now_secs,
+                            );
                         }
-                        let target = catalog::PageTarget {
-                            account_epoch: self.account_epoch,
-                            source: source_id,
-                            folder: folder_id,
+                        if !state.library.receive(ticket, page) {
+                            return Vec::new();
+                        }
+                        return self.library_refresh(state);
+                    }
+                };
+                catalog::dedup_browse_page(
+                    &mut state.browse_seen,
+                    &mut state.browse_cursors,
+                    &source_id,
+                    folder_id.as_deref(),
+                    query.as_deref(),
+                    &filters,
+                    cursor.as_deref(),
+                    &mut page,
+                );
+                if page.entries.is_empty()
+                    && let Some(next_cursor) = page.next_page.clone()
+                {
+                    if empty_hops < MAX_EMPTY_BROWSE_HOPS {
+                        return self.begin_browse(
+                            state,
+                            reply,
+                            source_id,
+                            folder_id,
+                            Some(next_cursor),
                             query,
                             filters,
-                        };
-                        let mut cache =
-                            catalog::PageCache::new(target, request_id, requires_auth, page);
-                        match cache.next() {
-                            Ok(page) => {
-                                state.browse_page = cache.has_more().then_some(cache);
-                                vec![HostCommand::ProvideSourcePage {
-                                    request_id,
-                                    page: Box::new(page),
-                                }]
-                            }
-                            Err(message) => vec![HostCommand::SourceError {
-                                request_id,
-                                message,
-                            }],
-                        }
+                            retried_wbi,
+                            empty_hops + 1,
+                            host,
+                            now_secs,
+                        );
+                    }
+                    page.next_page = None;
+                }
+                let target = catalog::PageTarget {
+                    account_epoch: self.account_epoch,
+                    source: source_id,
+                    folder: folder_id,
+                    query,
+                    filters,
+                };
+                let mut cache = catalog::PageCache::new(target, request_id, requires_auth, page);
+                match cache.next() {
+                    Ok(page) => {
+                        state.browse_page = cache.has_more().then_some(cache);
+                        vec![HostCommand::ProvideSourcePage {
+                            request_id,
+                            page: Box::new(page),
+                        }]
                     }
                     Err(message) => vec![HostCommand::SourceError {
                         request_id,

@@ -24,6 +24,15 @@ pub struct VideoMeta {
     pub source_id: String,
     pub entry_id: String,
     pub playlist: Vec<PlaylistEntry>,
+    /// Video or season title without the part / episode suffix.
+    pub series_title: String,
+    /// Uploader name (UGC) or season type label (PGC); may be empty.
+    pub owner: String,
+    /// Raw cover URL from the API; validated by `catalog::cover_resource` before display.
+    pub cover: String,
+    /// 1-based position among all parts / episodes, and their total (1 for a single video).
+    pub part_index: usize,
+    pub part_count: usize,
 }
 
 pub fn parse_ugc_view(
@@ -93,6 +102,35 @@ pub fn parse_ugc_view(
     } else {
         bvid.clone()
     };
+    let owner = data
+        .pointer("/owner/name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let cover = data
+        .get("pic")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let (part_index, part_count) = if pages.len() > 1 {
+        let idx = pages
+            .iter()
+            .position(|p| p.get("cid").and_then(Value::as_u64) == Some(chosen_cid))
+            .unwrap_or(0);
+        (idx + 1, pages.len())
+    } else if let Some(eps) = data
+        .pointer("/ugc_season/sections/0/episodes")
+        .and_then(Value::as_array)
+        .filter(|eps| eps.len() > 1)
+    {
+        let idx = eps
+            .iter()
+            .position(|e| e.get("bvid").and_then(Value::as_str) == Some(bvid.as_str()))
+            .unwrap_or(0);
+        (idx + 1, eps.len())
+    } else {
+        (1, 1)
+    };
     let full_title = if part_title.is_empty() || part_title == base_title {
         base_title.clone()
     } else {
@@ -111,6 +149,9 @@ pub fn parse_ugc_view(
                 let no = p.get("page").and_then(Value::as_u64).unwrap_or(1);
                 let part = p.get("part").and_then(Value::as_str).unwrap_or("");
                 playlist.push(PlaylistEntry {
+                    kind: None,
+                    duration: None,
+                    subtitle: None,
                     source_id: source_id.into(),
                     entry_id: format!("ugc:{bvid}:{cid}"),
                     title: if part.is_empty() {
@@ -133,6 +174,9 @@ pub fn parse_ugc_view(
         for ep in eps.iter().skip(start).take(48) {
             if let Some(ep_bv) = ep.get("bvid").and_then(Value::as_str) {
                 playlist.push(PlaylistEntry {
+                    kind: None,
+                    duration: None,
+                    subtitle: None,
                     source_id: source_id.into(),
                     entry_id: ep_bv.to_owned(),
                     title: ep
@@ -154,6 +198,11 @@ pub fn parse_ugc_view(
         source_id: source_id.into(),
         entry_id,
         playlist,
+        series_title: base_title,
+        owner,
+        cover,
+        part_index,
+        part_count,
     })
 }
 
@@ -230,6 +279,9 @@ pub fn parse_pgc_season(
             let s = item.get("title").and_then(Value::as_str).unwrap_or("");
             let l = item.get("long_title").and_then(Value::as_str).unwrap_or("");
             playlist.push(PlaylistEntry {
+                kind: None,
+                duration: None,
+                subtitle: None,
                 source_id: source_id.into(),
                 entry_id: format!("ep:{id}"),
                 title: if l.is_empty() {
@@ -250,6 +302,20 @@ pub fn parse_pgc_season(
         source_id: source_id.into(),
         entry_id: format!("ep:{ep_id}"),
         playlist,
+        series_title: season_title.to_owned(),
+        owner: result
+            .get("type_name")
+            .or_else(|| result.pointer("/up_info/uname"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        cover: result
+            .get("cover")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        part_index: chosen_idx + 1,
+        part_count: eps.len(),
     })
 }
 
@@ -303,6 +369,10 @@ pub fn build_vod_media(
             .unwrap_or(0);
         let clean_title = sanitize_text(&meta.title, 400);
         return Ok(ResolvedMedia {
+            start_position_secs: None,
+            chapters: Vec::new(),
+            heat: Vec::new(),
+            skip: Vec::new(),
             stream: StreamSpec {
                 source_id: (!meta.source_id.is_empty()).then(|| meta.source_id.clone()),
                 entry_id: (!meta.entry_id.is_empty()).then(|| meta.entry_id.clone()),
@@ -436,6 +506,10 @@ pub fn build_live_media(
     let active_variant = (candidates.len() > 1).then(|| candidates[chosen_idx].0.clone());
     let headers = session.media_headers(false);
     Ok(ResolvedMedia {
+        start_position_secs: None,
+        chapters: Vec::new(),
+        heat: Vec::new(),
+        skip: Vec::new(),
         stream: StreamSpec {
             source_id: (!source_id.is_empty()).then(|| source_id.into()),
             entry_id: Some(format!("live:{room_id}")),

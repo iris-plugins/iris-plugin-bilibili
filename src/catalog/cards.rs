@@ -66,6 +66,11 @@ pub(super) fn parse_video_card(item: &Value) -> Option<SourceEntry> {
         sub_parts.push(format!("{videos}P"));
     }
     Some(SourceEntry {
+        badge: None,
+        description: None,
+        watched_ratio: None,
+        actions: Vec::new(),
+        playable_folder: false,
         id: if videos > 1 {
             format!("ugc:{bvid}")
         } else {
@@ -102,6 +107,11 @@ pub(super) fn parse_search_item(search_type: &str, item: &Value) -> Option<Sourc
             );
             let uname = item.get("uname").and_then(Value::as_str).unwrap_or("");
             Some(SourceEntry {
+                badge: None,
+                description: None,
+                watched_ratio: None,
+                actions: Vec::new(),
+                playable_folder: false,
                 id: format!("live:{room_id}"),
                 name: title,
                 kind: SourceEntryKind::Video,
@@ -138,6 +148,11 @@ pub(super) fn parse_season_folder(item: &Value) -> Option<SourceEntry> {
         (true, true) => None,
     };
     Some(SourceEntry {
+        badge: None,
+        description: None,
+        watched_ratio: None,
+        actions: Vec::new(),
+        playable_folder: false,
         id: format!("ss:{season_id}"),
         name: title,
         kind: SourceEntryKind::Folder,
@@ -159,6 +174,7 @@ pub(super) fn bangumi_filter(selected: &str, authenticated: bool) -> SourceFilte
     options.push(opt("index_1", "热门番剧"));
     options.push(opt("index_4", "热门国创"));
     SourceFilter {
+        required: false,
         id: "tab".into(),
         label: "分类".into(),
         selected: Some(selected.into()),
