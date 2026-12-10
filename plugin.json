@@ -157,5 +157,24 @@
     "dedeuserid",
     "buvid3",
     "buvid4"
+  ],
+  "presets": [
+    {
+      "id": "bili-mode",
+      "name": "B站模式",
+      "description": "侧栏只显示哔哩哔哩面板，打开首页推荐，播完自动连播下一个",
+      "icon": "video",
+      "open_source_id": "recommend",
+      "layout": {
+        "directory_side": "right",
+        "directory_width": 320.0,
+        "directory_open": true,
+        "sidebar_mode": "plugins",
+        "exclusive_sidebar": true
+      },
+      "playback": {
+        "on_eof": "next"
+      }
+    }
   ]
 }

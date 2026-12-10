@@ -512,3 +512,31 @@ fn manifest_declares_the_redesigned_entry_points() {
         );
     }
 }
+
+/// "B站模式" owns the sidebar (Iris v0.0.26+ `layout.exclusive_sidebar`): while it is active the
+/// host hides Files/Sources/Queue and every other plugin. The pinned SDK predates the field, so
+/// it is checked on the raw JSON; older hosts ignore the key and keep the normal sidebar.
+#[test]
+fn bili_mode_preset_claims_an_exclusive_sidebar() {
+    let manifest: iris_plugin_sdk::api::v2::Manifest =
+        serde_json::from_str(include_str!("../../plugin.json")).unwrap();
+    let preset = manifest
+        .presets
+        .iter()
+        .find(|p| p.id == "bili-mode")
+        .expect("bili-mode preset");
+    assert_eq!(preset.open_source_id.as_deref(), Some("recommend"));
+    assert!(manifest.sources.iter().any(|s| s.id == "recommend"));
+    let layout = preset.layout.as_ref().unwrap();
+    assert_eq!(
+        layout.sidebar_mode,
+        Some(iris_plugin_sdk::api::SidebarTab::Plugins)
+    );
+    assert_eq!(layout.directory_open, Some(true));
+
+    let raw: serde_json::Value = serde_json::from_str(include_str!("../../plugin.json")).unwrap();
+    assert_eq!(
+        raw["presets"][0]["layout"]["exclusive_sidebar"],
+        serde_json::Value::Bool(true)
+    );
+}
