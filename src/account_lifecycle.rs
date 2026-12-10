@@ -259,7 +259,6 @@ impl BilibiliPlugin {
         &mut self,
         state: &mut WindowState,
         host: &mut impl Host,
-        now_secs: u64,
     ) -> Vec<HostCommand> {
         // Ignore a late installation-scoped read; closing it from a window is
         // forbidden by the host's handle ownership checks.
@@ -276,7 +275,7 @@ impl BilibiliPlugin {
         self.cid_lookup.clear();
         self.clear_resolve_caches();
         state.last_resolved_cid = None;
-        self.flush_account_reset(state, None, host, now_secs)
+        self.flush_account_reset(state, None, host)
     }
 
     pub(super) fn commit_session(
@@ -301,12 +300,7 @@ impl BilibiliPlugin {
             .http_jobs
             .values()
             .filter_map(|job| job.request_id)
-            .chain(
-                state
-                    .pending_wbi_browse
-                    .iter()
-                    .filter_map(|p| p.reply.host_request()),
-            )
+            .chain(state.pending_wbi_browse.iter().map(|p| p.reply))
             .chain(state.pending_wbi_playurl.iter().map(|p| p.request_id))
             .collect();
         state.clear_scoped(host);
@@ -315,7 +309,6 @@ impl BilibiliPlugin {
         state.browse_cursors.clear();
         state.browse_page = None;
         state.last_resolved_cid = None;
-        state.library.reset_for_account();
         requests
             .into_iter()
             .map(|request_id| HostCommand::SourceError {
@@ -330,7 +323,6 @@ impl BilibiliPlugin {
         state: &mut WindowState,
         event: Option<&HostEvent<Value>>,
         host: &mut impl Host,
-        now_secs: u64,
     ) -> Vec<HostCommand> {
         if !std::mem::take(&mut state.account_reset) {
             return Vec::new();
@@ -371,12 +363,7 @@ impl BilibiliPlugin {
             .http_jobs
             .values()
             .filter_map(|job| job.request_id)
-            .chain(
-                state
-                    .pending_wbi_browse
-                    .iter()
-                    .filter_map(|p| p.reply.host_request()),
-            )
+            .chain(state.pending_wbi_browse.iter().map(|p| p.reply))
             .chain(state.pending_wbi_playurl.iter().map(|p| p.request_id))
             .filter(|id| Some(*id) != cancelled)
             .collect();
@@ -398,13 +385,6 @@ impl BilibiliPlugin {
                 message: message.into(),
             })
             .collect();
-        state.library.reset_for_account();
-        if state.library.page == crate::library::SidebarPage::Discover
-            || (state.library.page == crate::library::SidebarPage::Mine
-                && !state.library.mine_local)
-        {
-            commands.extend(self.library_load(state, false, host, now_secs));
-        }
         commands.extend(self.sync_ui(state));
         commands.extend(self.sync_ui(state));
         commands.extend(self.settings_refresh(state));

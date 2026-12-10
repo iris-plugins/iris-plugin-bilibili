@@ -3,13 +3,16 @@
 use crate::{
     BilibiliPlugin, HttpFlow, WindowState,
     auth::StoredSession,
-    library::{MODAL_LOGIN, MODAL_SETTINGS, SidebarPage},
+    library::{MODAL_LOGIN, MODAL_SETTINGS},
     playback, ui, wbi,
 };
 use iris_plugin_sdk::{
-    api::v2::{
-        ErrorCode, HostCommand,
-        task::{CredentialBucket, Task},
+    api::{
+        SidebarTab,
+        v2::{
+            ErrorCode, HostCommand,
+            task::{CredentialBucket, Task},
+        },
     },
     client::Host,
     error_message, serde_json,
@@ -25,9 +28,6 @@ impl BilibiliPlugin {
         host: &mut impl Host,
         now_secs: u64,
     ) -> Result<Vec<HostCommand>, ErrorCode> {
-        if let Some(cmds) = self.library_action(state, id, host, now_secs) {
-            return Ok(cmds);
-        }
         if let Some(cmds) = self.part_action(state, id) {
             return Ok(cmds);
         }
@@ -88,7 +88,7 @@ impl BilibiliPlugin {
                 }
             }
             "logout" => {
-                cmds.extend(self.reset_account(state, host, now_secs));
+                cmds.extend(self.reset_account(state, host));
                 state.submit_logout_secret(self.account_epoch, host);
                 cmds.extend(self.maybe_sync_sources());
                 cmds.push(ui::toast("已退出哔哩哔哩账号"));
@@ -98,19 +98,17 @@ impl BilibiliPlugin {
                     modal: Box::new(ui::build_target_modal()),
                 });
             }
-            "quick_open" | "open_quick_target" => {
-                let raw = value.unwrap_or_default();
-                cmds.extend(self.quick_open(state, &raw, host, now_secs));
-            }
+            "library" => cmds.extend(Self::open_library()),
+            "hist.clear" => cmds.extend(self.clear_local_history(state, host)),
             "settings" => {
                 state.settings_open = true;
                 cmds.push(self.settings_modal());
             }
-            "focus_parts" => {
-                state.library.page = SidebarPage::Watching;
-                cmds.extend(self.sync_ui(state));
-                cmds.push(Self::focus_sidebar());
-            }
+            // Parts and episodes are listed by the host in the playlist page.
+            "focus_parts" => cmds.push(HostCommand::FocusSidebar {
+                open: Some(true),
+                mode: Some(SidebarTab::Queue),
+            }),
             "toggle_danmaku" | "set_danmaku_enabled" => {
                 self.prefs.danmaku_enabled = match value.as_deref() {
                     Some("true") => true,
@@ -137,6 +135,7 @@ impl BilibiliPlugin {
                     self.prefs.danmaku_opacity = (v.round() as i32).clamp(20, 100) as u8;
                     self.persist_prefs(host);
                     cmds.extend(self.push_danmaku_window(state, host));
+                    cmds.extend(self.sync_ui(state));
                     cmds.extend(self.settings_refresh(state));
                 }
             }
@@ -144,6 +143,7 @@ impl BilibiliPlugin {
                 if let Some(qn) = value.and_then(|s| s.parse::<u32>().ok()) {
                     self.prefs.preferred_qn = qn;
                     self.persist_prefs(host);
+                    cmds.extend(self.sync_ui(state));
                     cmds.extend(self.settings_refresh(state));
                     cmds.push(ui::toast(format!(
                         "默认最高画质已设为 {}",
@@ -155,6 +155,7 @@ impl BilibiliPlugin {
                 if let Some(c) = value.filter(|c| matches!(c.as_str(), "hevc" | "av1" | "avc")) {
                     self.prefs.preferred_codec = c.clone();
                     self.persist_prefs(host);
+                    cmds.extend(self.sync_ui(state));
                     cmds.extend(self.settings_refresh(state));
                     cmds.push(ui::toast(format!(
                         "首选视频编码已设为 {}",

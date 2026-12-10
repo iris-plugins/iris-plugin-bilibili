@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "iris-plugin-bilibili"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "iris-plugin-sdk",
  "miniz_oxide",

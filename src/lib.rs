@@ -38,24 +38,9 @@ const MAX_SEASON_CACHE: usize = 12;
 const PROGRESS_SAVE_STEP_SECS: f64 = 15.0;
 const HEARTBEAT_STEP_SECS: u64 = 30;
 
-/// Where a catalog browse answers: the host's Sources sidebar, or the plugin's library modal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BrowseReply {
-    Host(Id),
-    Library(u64),
-}
-
-impl BrowseReply {
-    pub(crate) fn host_request(self) -> Option<Id> {
-        match self {
-            Self::Host(id) => Some(id),
-            Self::Library(_) => None,
-        }
-    }
-}
-
 pub(crate) struct PendingWbiBrowse {
-    pub reply: BrowseReply,
+    /// The host `SourceBrowse` request this browse answers.
+    pub reply: Id,
     pub source_id: String,
     pub folder_id: Option<String>,
     pub cursor: Option<String>,
@@ -98,7 +83,7 @@ pub(crate) enum HttpFlow {
     },
     Browse {
         account_epoch: u64,
-        reply: BrowseReply,
+        reply: Id,
         source_id: String,
         kind: BrowseKind,
         retried_wbi: bool,
@@ -221,12 +206,9 @@ pub(crate) struct WindowState {
     pub last_resolved_cid: Option<(String, u64, u64)>,
     pub needs_wbi_player_v2: bool,
     pub danmaku: Vec<DanmakuItem>,
-    pub library: library::LibraryView,
     pub now_playing: Option<library::NowPlaying>,
     pub resolved_np: Vec<library::NowPlaying>,
-    pub np_serial: u64,
     pub settings_open: bool,
-    pub sidebar_open: bool,
 }
 
 #[derive(Default)]
@@ -330,16 +312,13 @@ impl BilibiliPlugin {
                     }
                     state.generation = generation;
                 }
-                let mut commands =
-                    self.flush_account_reset(&mut state, Some(&body), host, now_secs);
+                let mut commands = self.flush_account_reset(&mut state, Some(&body), host);
                 let cancelled_request = match &*body {
                     HostEvent::RequestCancelled { request_id } => Some(*request_id),
                     _ => None,
                 };
                 for browse in interrupted_browses {
-                    if cancelled_request.is_some()
-                        && browse.reply.host_request() == cancelled_request
-                    {
+                    if cancelled_request.is_some() && Some(browse.reply) == cancelled_request {
                         continue;
                     }
                     commands.extend(self.begin_browse(
@@ -720,9 +699,7 @@ impl BilibiliPlugin {
                 Ok(cmds)
             }
             HostEvent::RequestCancelled { request_id } => {
-                state
-                    .pending_wbi_browse
-                    .retain(|p| p.reply != BrowseReply::Host(request_id));
+                state.pending_wbi_browse.retain(|p| p.reply != request_id);
                 state
                     .pending_wbi_playurl
                     .retain(|p| p.request_id != request_id);
@@ -752,16 +729,7 @@ impl BilibiliPlugin {
                 query,
                 filters,
             } => Ok(self.begin_browse(
-                state,
-                BrowseReply::Host(request_id),
-                source_id,
-                folder_id,
-                page,
-                query,
-                filters,
-                false,
-                0,
-                host,
+                state, request_id, source_id, folder_id, page, query, filters, false, 0, host,
                 now_secs,
             )),
             HostEvent::SourceResolve {
@@ -932,14 +900,6 @@ impl BilibiliPlugin {
                 state.overlay_gen = generation;
                 state.overlay_window = Some(window);
                 Ok(self.push_danmaku_window(state, host))
-            }
-            HostEvent::WorkspaceChanged { sidebar_open, .. } => {
-                let opened_now = sidebar_open && !state.sidebar_open;
-                state.sidebar_open = sidebar_open;
-                if opened_now {
-                    return Ok(self.ensure_home_preview_loaded(state, host, now_secs));
-                }
-                Ok(Vec::new())
             }
             HostEvent::Command { id, .. } => self.handle_action(state, &id, None, host, now_secs),
             HostEvent::Action { id, value, .. } => {

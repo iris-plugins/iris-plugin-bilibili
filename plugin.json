@@ -1,9 +1,9 @@
 {
   "id": "community.bilibili",
-  "name": "哔哩哔哩 (BiliSail)",
-  "version": "0.1.1",
+  "name": "哔哩哔哩",
+  "version": "0.2.0",
   "author": "Iris Community",
-  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：一体化三页侧栏（在看 / 发现 / 我的）、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
+  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：推荐 / 热门 / 番剧 / 直播 / 关注 / 收藏 / 历史七个来源、侧栏面板放账号与设置、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
   "protocol": 2,
   "abi": 2,
   "api_version": "0.0.1",
@@ -22,7 +22,7 @@
     "ui_modal",
     "net_http"
   ],
-  "subscribe_events": ["media_ended", "media_closed", "workspace_changed"],
+  "subscribe_events": ["media_ended", "media_closed"],
   "settings_command_id": "settings",
   "network": {
     "net_public": true,
@@ -42,72 +42,69 @@
   "sources": [
     {
       "id": "recommend",
-      "name": "B站 · 首页推荐",
+      "name": "哔哩哔哩 · 推荐",
       "subtitle": "个性化推荐与全网视频/番剧/直播搜索",
       "supports_search": true
     },
     {
       "id": "popular",
-      "name": "B站 · 热门与排行",
+      "name": "哔哩哔哩 · 热门",
       "subtitle": "综合热门、入站必刷与分区排行榜",
       "supports_search": true
     },
     {
+      "id": "bangumi",
+      "name": "哔哩哔哩 · 番剧",
+      "subtitle": "追番追剧与番剧国创索引",
+      "supports_search": true
+    },
+    {
+      "id": "live",
+      "name": "哔哩哔哩 · 直播",
+      "subtitle": "热门直播与关注开播房间",
+      "supports_search": true
+    },
+    {
       "id": "dynamic",
-      "name": "B站 · 关注动态",
+      "name": "哔哩哔哩 · 关注",
       "subtitle": "已关注 UP 主最新视频动态",
       "requires_auth": true,
       "auth_command_id": "login"
     },
     {
       "id": "favorites",
-      "name": "B站 · 我的收藏",
+      "name": "哔哩哔哩 · 收藏",
       "subtitle": "云端收藏夹列表与夹内检索",
       "supports_search": true,
       "requires_auth": true,
       "auth_command_id": "login"
     },
     {
-      "id": "bangumi",
-      "name": "B站 · 番剧与影视",
-      "subtitle": "追番追剧与番剧国创索引",
-      "supports_search": true
-    },
-    {
       "id": "history",
-      "name": "B站 · 观看历史",
+      "name": "哔哩哔哩 · 历史",
       "subtitle": "云端观看历史游标浏览",
       "requires_auth": true,
       "auth_command_id": "login"
-    },
-    {
-      "id": "live",
-      "name": "B站 · 哔哩直播",
-      "subtitle": "热门直播与关注开播房间",
-      "supports_search": true
     }
   ],
   "commands": [
     {
       "id": "library",
-      "title": "哔哩哔哩：打开片库",
-      "subtitle": "浏览推荐、热门、动态、番剧、直播、收藏、历史与搜索",
-      "shortcut_hint": "o",
-      "context_menu": true
+      "title": "哔哩哔哩：浏览推荐",
+      "subtitle": "在侧栏浏览页打开哔哩哔哩：推荐、热门、番剧、直播、关注、收藏、历史在一排标签里",
+      "shortcut_hint": "o"
     },
     {
       "id": "prev_part",
       "title": "哔哩哔哩：上一P / 上一集",
       "subtitle": "播放当前视频的上一个分P、剧集或合集条目",
-      "shortcut_hint": "q",
-      "context_menu": true
+      "shortcut_hint": "q"
     },
     {
       "id": "next_part",
       "title": "哔哩哔哩：下一P / 下一集",
       "subtitle": "播放当前视频的下一个分P、剧集或合集条目",
-      "shortcut_hint": "w",
-      "context_menu": true
+      "shortcut_hint": "w"
     },
     {
       "id": "settings",
@@ -129,13 +126,14 @@
     },
     {
       "id": "toggle_danmaku",
-      "title": "哔哩哔哩：开关弹幕叠加",
+      "title": "哔哩哔哩：弹幕 开/关",
       "shortcut_hint": "d",
       "context_menu": true
     },
     {
       "id": "reload_danmaku",
-      "title": "哔哩哔哩：刷新当前视频弹幕与字幕",
+      "title": "哔哩哔哩：刷新弹幕",
+      "subtitle": "重新加载当前视频的弹幕和字幕",
       "context_menu": true
     },
     {
@@ -161,7 +159,7 @@
   ],
   "preset": {
     "name": "B站模式",
-    "description": "侧栏只显示哔哩哔哩面板，打开首页推荐，播完自动连播下一个",
+    "description": "侧栏只显示哔哩哔哩，打开推荐，播完自动连播下一个",
     "icon": "video",
     "open_source_id": "recommend",
     "layout": {

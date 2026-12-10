@@ -4,8 +4,8 @@ mod account;
 mod resolve;
 
 use crate::{
-    ActiveHttp, BilibiliPlugin, BrowseReply, HttpFlow, PendingWbiBrowse, WindowState,
-    auth::WbiKeys, catalog, danmaku, ui,
+    ActiveHttp, BilibiliPlugin, HttpFlow, PendingWbiBrowse, WindowState, auth::WbiKeys, catalog,
+    danmaku, ui,
 };
 use iris_plugin_sdk::{
     api::v2::{
@@ -27,7 +27,7 @@ impl BilibiliPlugin {
     pub(super) fn begin_browse(
         &self,
         state: &mut WindowState,
-        reply: BrowseReply,
+        reply: Id,
         source_id: String,
         folder_id: Option<String>,
         cursor: Option<String>,
@@ -62,9 +62,7 @@ impl BilibiliPlugin {
             {
                 state.browse_page = None;
             }
-            let BrowseReply::Host(request_id) = reply else {
-                return self.browse_failed(state, reply, "目录分页已失效，请刷新目录".into());
-            };
+            let request_id = reply;
             return match result {
                 Ok(page) => vec![HostCommand::ProvideSourcePage {
                     request_id,
@@ -76,9 +74,7 @@ impl BilibiliPlugin {
                 }],
             };
         }
-        if matches!(reply, BrowseReply::Host(_)) {
-            state.browse_page = None;
-        }
+        state.browse_page = None;
         let plan = match catalog::plan_browse(
             &source_id,
             folder_id.as_deref(),
@@ -98,7 +94,7 @@ impl BilibiliPlugin {
                         message: "bilibili: system wall clock unavailable (now_ms == 0); refusing to WBI-sign browse request".into(),
                     });
                 }
-                cmds.extend(self.browse_failed(state, reply, message));
+                cmds.extend(self.browse_failed(reply, message));
                 return cmds;
             }
         };
@@ -112,7 +108,6 @@ impl BilibiliPlugin {
                 ]
                 .into_iter()
                 .chain(self.browse_failed(
-                    state,
                     reply,
                     "系统时钟不可用，无法生成 B站 WBI 签名".into(),
                 ))
@@ -124,11 +119,10 @@ impl BilibiliPlugin {
                 } else {
                     "获取 B站 WBI 签名密钥失败，请稍后重试"
                 };
-                return self.browse_failed(state, reply, message.into());
+                return self.browse_failed(reply, message.into());
             }
             if let Err(e) = self.ensure_nav_in_flight(state, host) {
                 return self.browse_failed(
-                    state,
                     reply,
                     format!("刷新 B站账号/WBI 状态失败：{}", error_message(e)),
                 );
@@ -146,11 +140,7 @@ impl BilibiliPlugin {
                 });
                 return Vec::new();
             }
-            return self.browse_failed(
-                state,
-                reply,
-                "待重试的 B站 目录请求过多，请稍后重试".into(),
-            );
+            return self.browse_failed(reply, "待重试的 B站 目录请求过多，请稍后重试".into());
         }
         let used_mixin = self.wbi.mixin();
         if let Err(e) = self.start_http(
@@ -158,7 +148,7 @@ impl BilibiliPlugin {
             "GET",
             plan.url,
             true,
-            reply.host_request(),
+            Some(reply),
             HttpFlow::Browse {
                 account_epoch: self.account_epoch,
                 reply,
@@ -174,35 +164,17 @@ impl BilibiliPlugin {
             },
             host,
         ) {
-            return self.browse_failed(
-                state,
-                reply,
-                format!("无法发起目录请求：{}", error_message(e)),
-            );
+            return self.browse_failed(reply, format!("无法发起目录请求：{}", error_message(e)));
         }
         Vec::new()
     }
 
-    /// Answers a failed browse: a `SourceError` for the host, an inline error for the library.
-    pub(crate) fn browse_failed(
-        &self,
-        state: &mut WindowState,
-        reply: BrowseReply,
-        message: String,
-    ) -> Vec<HostCommand> {
-        match reply {
-            BrowseReply::Host(request_id) => vec![HostCommand::SourceError {
-                request_id,
-                message,
-            }],
-            BrowseReply::Library(ticket) => {
-                if state.library.fail(ticket, message) {
-                    self.library_refresh(state)
-                } else {
-                    Vec::new()
-                }
-            }
-        }
+    /// Answers a failed browse with a `SourceError` for the host.
+    pub(crate) fn browse_failed(&self, reply: Id, message: String) -> Vec<HostCommand> {
+        vec![HostCommand::SourceError {
+            request_id: reply,
+            message,
+        }]
     }
 
     pub(crate) fn persist_prefs(&self, host: &mut impl Host) {
@@ -248,11 +220,6 @@ impl BilibiliPlugin {
                     && self.ensure_nav_in_flight(state, host).is_ok();
                 if !nav_pending_mid {
                     let _ = self.ensure_nav_in_flight(state, host);
-                }
-                if !state.library.mine_local
-                    || state.library.page == crate::library::SidebarPage::Discover
-                {
-                    cmds.extend(self.library_load(state, false, host, now_secs));
                 }
                 cmds.extend(self.sync_ui(state));
                 cmds.extend(self.settings_refresh(state));
@@ -395,7 +362,7 @@ impl BilibiliPlugin {
                 let message = format!("刷新 B站 WBI 签名密钥失败 ({})", error_message(code));
                 let mut cmds = Vec::new();
                 for item in std::mem::take(&mut state.pending_wbi_browse) {
-                    cmds.extend(self.browse_failed(state, item.reply, message.clone()));
+                    cmds.extend(self.browse_failed(item.reply, message.clone()));
                 }
                 cmds.extend(
                     std::mem::take(&mut state.pending_wbi_playurl)
@@ -416,7 +383,7 @@ impl BilibiliPlugin {
                 } else {
                     format!("哔哩哔哩网络请求失败 ({})", error_message(code))
                 };
-                self.browse_failed(state, *reply, message)
+                self.browse_failed(*reply, message)
             }
             HttpFlow::ResolveParallelPlay { request_id, .. } => {
                 if let Some(pr) = state.parallel_resolves.get_mut(request_id) {
@@ -574,11 +541,7 @@ impl BilibiliPlugin {
                 empty_hops,
             } => {
                 if account_epoch != self.account_epoch {
-                    return self.browse_failed(
-                        state,
-                        reply,
-                        "账号状态已变更，请刷新目录重试".into(),
-                    );
+                    return self.browse_failed(reply, "账号状态已变更，请刷新目录重试".into());
                 }
                 if json.get("code").and_then(Value::as_i64) == Some(-403) && !retried_wbi {
                     let current_mixin = self.wbi.mixin();
@@ -591,7 +554,6 @@ impl BilibiliPlugin {
                     self.wbi = WbiKeys::default();
                     if let Err(e) = self.ensure_nav_in_flight(state, host) {
                         return self.browse_failed(
-                            state,
                             reply,
                             format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
                         );
@@ -609,11 +571,8 @@ impl BilibiliPlugin {
                         });
                         return Vec::new();
                     }
-                    return self.browse_failed(
-                        state,
-                        reply,
-                        "待重试的 B站 目录请求过多，请稍后重试".into(),
-                    );
+                    return self
+                        .browse_failed(reply, "待重试的 B站 目录请求过多，请稍后重试".into());
                 }
                 let requires_auth = kind.requires_auth();
                 let hints = catalog::extract_browse_hints(&kind, json);
@@ -635,37 +594,11 @@ impl BilibiliPlugin {
                     self.session.is_authenticated(),
                 ) {
                     Ok(page) => page,
-                    Err(message) => return self.browse_failed(state, reply, message),
+                    Err(message) => return self.browse_failed(reply, message),
                 };
                 // Authentication and root pages must echo the same view identity.
                 page.folder_id = folder_id.clone();
-                let request_id = match reply {
-                    BrowseReply::Host(request_id) => request_id,
-                    BrowseReply::Library(ticket) => {
-                        if page.entries.is_empty()
-                            && let Some(next_cursor) = page.next_page.clone()
-                            && empty_hops < MAX_EMPTY_BROWSE_HOPS
-                        {
-                            return self.begin_browse(
-                                state,
-                                reply,
-                                source_id,
-                                folder_id,
-                                Some(next_cursor),
-                                query,
-                                filters,
-                                retried_wbi,
-                                empty_hops + 1,
-                                host,
-                                now_secs,
-                            );
-                        }
-                        if !state.library.receive(ticket, page) {
-                            return Vec::new();
-                        }
-                        return self.library_refresh(state);
-                    }
-                };
+                let request_id = reply;
                 catalog::dedup_browse_page(
                     &mut state.browse_seen,
                     &mut state.browse_cursors,
