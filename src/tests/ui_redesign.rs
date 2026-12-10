@@ -658,11 +658,9 @@ fn manifest_declares_the_redesigned_entry_points() {
 fn bili_mode_preset_claims_an_exclusive_sidebar() {
     let manifest: iris_plugin_sdk::api::v2::Manifest =
         serde_json::from_str(include_str!("../../plugin.json")).unwrap();
-    let preset = manifest
-        .presets
-        .iter()
-        .find(|p| p.id == "bili-mode")
-        .expect("bili-mode preset");
+    assert_eq!(manifest.api_version.as_deref(), Some("0.0.1"));
+    let preset = manifest.preset.as_ref().expect("bili-mode preset");
+    assert_eq!(preset.name, "B站模式");
     assert_eq!(preset.open_source_id.as_deref(), Some("recommend"));
     assert!(manifest.sources.iter().any(|s| s.id == "recommend"));
     let layout = preset.layout.as_ref().unwrap();
@@ -671,10 +669,11 @@ fn bili_mode_preset_claims_an_exclusive_sidebar() {
         Some(iris_plugin_sdk::api::SidebarTab::Plugins)
     );
     assert_eq!(layout.directory_open, Some(true));
+    assert_eq!(layout.exclusive_sidebar, Some(true));
 
     let raw: serde_json::Value = serde_json::from_str(include_str!("../../plugin.json")).unwrap();
     assert_eq!(
-        raw["presets"][0]["layout"]["exclusive_sidebar"],
+        raw["preset"]["layout"]["exclusive_sidebar"],
         serde_json::Value::Bool(true)
     );
 }

@@ -144,6 +144,7 @@ fn logout_revokes_the_initial_secret_read() {
             HostEvent::Init {
                 protocol: 2,
                 abi: 2,
+                api_version: "0.0.1".into(),
                 host_version: "0.0.2".into(),
                 role: Role::Control,
                 generation: Generation::default(),

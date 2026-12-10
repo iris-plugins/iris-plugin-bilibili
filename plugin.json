@@ -1,11 +1,12 @@
 {
   "id": "community.bilibili",
   "name": "哔哩哔哩 (BiliSail)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Iris Community",
   "description": "面向 Iris 的哔哩哔哩 Wasm 插件：一体化三页侧栏（在看 / 发现 / 我的）、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
   "protocol": 2,
   "abi": 2,
+  "api_version": "0.0.1",
   "entry": "plugin.wasm",
   "permissions": [
     "read_state",
@@ -158,23 +159,20 @@
     "buvid3",
     "buvid4"
   ],
-  "presets": [
-    {
-      "id": "bili-mode",
-      "name": "B站模式",
-      "description": "侧栏只显示哔哩哔哩面板，打开首页推荐，播完自动连播下一个",
-      "icon": "video",
-      "open_source_id": "recommend",
-      "layout": {
-        "directory_side": "right",
-        "directory_width": 320.0,
-        "directory_open": true,
-        "sidebar_mode": "plugins",
-        "exclusive_sidebar": true
-      },
-      "playback": {
-        "on_eof": "next"
-      }
+  "preset": {
+    "name": "B站模式",
+    "description": "侧栏只显示哔哩哔哩面板，打开首页推荐，播完自动连播下一个",
+    "icon": "video",
+    "open_source_id": "recommend",
+    "layout": {
+      "directory_side": "right",
+      "directory_width": 320.0,
+      "directory_open": true,
+      "sidebar_mode": "plugins",
+      "exclusive_sidebar": true
+    },
+    "playback": {
+      "on_eof": "next"
     }
-  ]
+  }
 }

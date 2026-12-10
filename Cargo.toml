@@ -1,6 +1,6 @@
 [package]
 name = "iris-plugin-bilibili"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ description = "Standalone Bilibili Wasm sandbox plugin for Iris (Protocol 2 / AB
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-iris-plugin-sdk = { git = "https://github.com/Alpenl/iris.git", tag = "v0.0.25" }
+iris-plugin-sdk = { git = "https://github.com/Alpenl/iris.git", tag = "v0.0.27" }
 miniz_oxide = "0.8"
 percent-encoding = "2.3"
 roxmltree = "0.20"

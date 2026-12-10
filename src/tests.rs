@@ -164,6 +164,7 @@ fn qr_login_dash_upos_selection_danmaku_and_bcc_subtitles_work_end_to_end() {
             HostEvent::Init {
                 protocol: 2,
                 abi: 2,
+                api_version: "0.0.1".into(),
                 host_version: "0.0.1".into(),
                 role: Role::Control,
                 generation: Generation::default(),
@@ -614,6 +615,7 @@ fn source_auth_state_and_bilibili_subtitles_work_across_multipage_and_ai_tracks(
             HostEvent::Init {
                 protocol: 2,
                 abi: 2,
+                api_version: "0.0.1".into(),
                 host_version: "0.0.1".into(),
                 role: Role::Control,
                 generation: Generation::default(),
