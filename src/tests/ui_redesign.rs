@@ -1,8 +1,8 @@
-//! Three-page sidebar navigation, now-playing card, progress resume, fast resolve, dock and toolbar.
+//! Settings-only sidebar panel, host-side browsing via sources, now-playing state, progress
+//! resume, fast resolve, dock and toolbar.
 
 use super::*;
-use crate::library::SidebarPage;
-use iris_plugin_sdk::api::{PluginModal, SidebarPanel, Widget, is_valid_id};
+use iris_plugin_sdk::api::{PluginModal, SidebarPanel, SidebarTab, Widget, is_valid_id};
 
 const NOW: u64 = 1_700_000_000_000;
 
@@ -100,22 +100,8 @@ fn sidebar(cmds: &[HostCommand]) -> Option<&SidebarPanel> {
     })
 }
 
-fn sidebar_poster_actions(panel: &SidebarPanel) -> Vec<String> {
-    panel
-        .sections
-        .iter()
-        .flat_map(|s| s.widgets.iter())
-        .filter_map(|w| match w {
-            Widget::Row { children, .. } => Some(children),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|w| match w {
-            Widget::Image { action_id, .. } => action_id.clone(),
-            _ => None,
-        })
-        .filter(|a| a.starts_with("lib.open.") || a.starts_with("home.open."))
-        .collect()
+fn panel_headings(panel: &SidebarPanel) -> Vec<&str> {
+    panel.sections.iter().map(|s| s.heading.as_str()).collect()
 }
 
 fn popular_page() -> Vec<u8> {
@@ -125,177 +111,100 @@ fn popular_page() -> Vec<u8> {
     ]}}))
 }
 
+/// The panel is the plugin's settings page in Iris's new sidebar: account and settings only,
+/// no feeds, tabs, posters or search box. Content is served through the host's sources.
 #[test]
-fn sidebar_tabs_posters_drill_down_and_play_without_modal() {
+fn sidebar_panel_holds_only_account_and_settings() {
     let mut plugin = BilibiliPlugin::default();
     let mut host = MockHost::default();
 
-    // Popular needs no WBI key, so clicking the tab updates the sidebar directly (no modal).
-    let cmds = act(&mut plugin, &mut host, "lib.tab.popular");
-    assert!(
-        !cmds
-            .iter()
-            .any(|c| matches!(c, HostCommand::OpenModal { .. }))
-    );
-    let panel = sidebar(&cmds).expect("sidebar updates with loading state");
+    let cmds = act(&mut plugin, &mut host, "toggle_danmaku");
+    let panel = sidebar(&cmds).expect("panel re-renders");
     check_sidebar(panel);
-    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Discover);
+    assert_eq!(
+        panel_headings(panel),
+        ["账号", "播放", "弹幕", "本机观看记录", ""]
+    );
+    let all: Vec<&Widget> = panel.sections.iter().flat_map(|s| &s.widgets).collect();
+    assert!(!all.iter().any(|w| matches!(
+        w,
+        Widget::Image { .. } | Widget::Input { .. } | Widget::ListItem { .. }
+    )));
+    assert!(all.iter().any(|w| matches!(
+        w,
+        Widget::ButtonGroup { buttons } if buttons.iter().any(|b| b.action_id == "login")
+    )));
+    assert!(all.iter().any(|w| matches!(
+        w,
+        Widget::Select { id, .. } if id == "preferred_qn"
+    )));
+    // Settings changed from the panel re-render the panel itself.
+    let cmds = act_value(&mut plugin, &mut host, "set_preferred_codec", Some("av1"));
+    let panel = sidebar(&cmds).expect("panel follows the change");
+    assert!(
+        panel
+            .sections
+            .iter()
+            .flat_map(|s| &s.widgets)
+            .any(|w| matches!(
+                w,
+                Widget::Select { id, selected, .. } if id == "preferred_codec" && selected == "av1"
+            ))
+    );
+    // No sidebar action reaches the network (only preference writes are submitted).
+    assert!(
+        host.tasks
+            .iter()
+            .all(|(_, t)| matches!(t, Task::StateWrite { .. }))
+    );
+}
+
+/// `library` opens the browse page on the recommend source; browsing itself is a host
+/// `SourceBrowse` and still harvests CID hints for the parallel resolve.
+#[test]
+fn library_opens_the_recommend_source_and_host_browse_harvests_cids() {
+    let mut plugin = BilibiliPlugin::default();
+    let mut host = MockHost::default();
+
+    let cmds = act(&mut plugin, &mut host, "library");
+    assert!(matches!(
+        cmds.as_slice(),
+        [
+            HostCommand::FocusSidebar {
+                open: Some(true),
+                mode: Some(SidebarTab::Plugins),
+            },
+            HostCommand::OpenSourceFolder { source_id, folder_id: None },
+        ] if source_id == "recommend"
+    ));
+    assert!(host.tasks.is_empty());
+
+    plugin
+        .event(
+            win(HostEvent::SourceBrowse {
+                request_id: Id(5),
+                source_id: "popular".into(),
+                folder_id: None,
+                page: None,
+                query: None,
+                filters: BTreeMap::new(),
+            }),
+            &mut host,
+            NOW,
+        )
+        .unwrap();
     let (op, task) = host.pop();
     let Task::HttpStart { url, .. } = task else {
         panic!("expected HttpStart");
     };
     assert!(url.contains("/x/web-interface/popular"));
-
     let cmds = feed_http(&mut plugin, &mut host, op, 200, vec![], &popular_page());
-    let panel = sidebar(&cmds).expect("sidebar re-renders with posters");
-    check_sidebar(panel);
-    let actions = sidebar_poster_actions(panel);
-    assert_eq!(actions.len(), 2);
-    let lib = &plugin.windows[&Id(1)].library;
-    assert_eq!(actions[0], format!("lib.open.{}.0", lib.list_gen));
-    assert!(lib.next_page.is_some());
-    // CID hints harvested from the browse response for parallel resolve later.
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        HostCommand::ProvideSourcePage { request_id: Id(5), page } if page.entries.len() == 2
+    )));
     assert_eq!(plugin.lookup_bvid_cid("BV1aa411c7aa"), Some(101));
     assert_eq!(plugin.lookup_bvid_cid("BV1bb411c7bb"), Some(201));
-    // The popular page offers its ranking filter as pills inside the sidebar.
-    assert!(panel.sections.iter().any(|s| {
-        s.widgets.iter().any(|w| matches!(
-        w,
-        Widget::ButtonGroup { buttons } if buttons.iter().any(|b| b.action_id == "lib.f.0.1")
-    ))
-    }));
-
-    // A multi-part video plays from P1 right away and switches the sidebar to 「在看」.
-    let cmds = act(&mut plugin, &mut host, &actions[1]);
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        HostCommand::OpenSourceEntry { source_id, entry_id, .. }
-            if source_id == "popular" && entry_id == "ugc:BV1bb411c7bb"
-    )));
-    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Watching);
-
-    // An older answer is ignored once another tab was requested.
-    act(&mut plugin, &mut host, "lib.tab.popular");
-    let (stale_op, _) = host.pop();
-    act(&mut plugin, &mut host, "lib.tab.bangumi");
-    let (bangumi_op, task) = host.pop();
-    let Task::HttpStart { url, .. } = task else {
-        panic!("expected HttpStart");
-    };
-    assert!(url.contains("/pgc/season/index/result"));
-    let cmds = feed_http(
-        &mut plugin,
-        &mut host,
-        stale_op,
-        200,
-        vec![],
-        &popular_page(),
-    );
-    assert!(sidebar(&cmds).is_none());
-    assert!(plugin.windows[&Id(1)].library.entries.is_empty());
-
-    // Seasons drill in inside the sidebar instead of playing.
-    let cmds = feed_http(
-        &mut plugin,
-        &mut host,
-        bangumi_op,
-        200,
-        vec![],
-        &json_body(json!({"code":0,"data":{"has_next":0,"list":[
-            {"season_id":33,"title":"某番剧","cover":"https://i0.hdslb.com/bfs/bangumi/c.jpg","index_show":"全12话"}
-        ]}})),
-    );
-    let panel = sidebar(&cmds).unwrap();
-    check_sidebar(panel);
-    let actions = sidebar_poster_actions(panel);
-    assert_eq!(actions.len(), 1);
-    let cmds = act(&mut plugin, &mut host, &actions[0]);
-    let panel = sidebar(&cmds).unwrap();
-    check_sidebar(panel);
-    let lib = &plugin.windows[&Id(1)].library;
-    assert_eq!(lib.folders.len(), 1);
-    assert_eq!(lib.folders[0].id, "ss:33");
-    let (_, task) = host.pop();
-    let Task::HttpStart { url, .. } = task else {
-        panic!("expected HttpStart");
-    };
-    assert!(url.contains("season_id=33"));
-    // The season header offers "play from the start" and "back".
-    let cmds = act(&mut plugin, &mut host, "lib.playall");
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        HostCommand::OpenSourceEntry { entry_id, .. } if entry_id == "ss:33"
-    )));
-    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Watching);
-    act(&mut plugin, &mut host, "page.discover");
-    act(&mut plugin, &mut host, "lib.back");
-    assert!(plugin.windows[&Id(1)].library.folders.is_empty());
-
-    // Switching to 「我的」 defaults to local watch history without hitting the network.
-    let before = host.tasks.len();
-    let cmds = act(&mut plugin, &mut host, "page.mine");
-    assert_eq!(host.tasks.len(), before);
-    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Mine);
-    assert!(plugin.windows[&Id(1)].library.mine_local);
-    let panel = sidebar(&cmds).unwrap();
-    check_sidebar(panel);
-
-    // Login-only tabs on 「我的」 show a login nudge without hitting the network or duplicating the login button.
-    let cmds = act(&mut plugin, &mut host, "lib.tab.favorites");
-    assert_eq!(host.tasks.len(), before);
-    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Mine);
-    assert!(!plugin.windows[&Id(1)].library.mine_local);
-    let panel = sidebar(&cmds).unwrap();
-    check_sidebar(panel);
-    assert!(panel.sections.iter().any(|s| {
-        s.widgets.iter().any(|w| match w {
-            Widget::Button { action_id, .. } => action_id == "login",
-            Widget::ButtonGroup { buttons } => buttons.iter().any(|b| b.action_id == "login"),
-            _ => false,
-        })
-    }));
-    assert!(panel.sections.iter().any(|s| {
-        s.widgets.iter().any(
-            |w| matches!(w, Widget::Label { text, .. } if text.contains("登录后可查看你的收藏")),
-        )
-    }));
-}
-
-#[test]
-fn search_input_plays_targets_searches_in_sidebar_and_clears() {
-    let mut plugin = BilibiliPlugin::default();
-    let mut host = MockHost::default();
-
-    let cmds = act_value(&mut plugin, &mut host, "quick_open", Some(" BV1aa411c7aa "));
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        HostCommand::OpenSourceEntry { source_id, entry_id, .. }
-            if source_id == "recommend" && entry_id == "BV1aa411c7aa"
-    )));
-    assert_eq!(plugin.windows[&Id(1)].library.page, SidebarPage::Watching);
-    assert!(host.tasks.is_empty());
-
-    let cmds = act_value(&mut plugin, &mut host, "quick_open", Some("原神"));
-    let panel = sidebar(&cmds).unwrap();
-    check_sidebar(panel);
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        HostCommand::FocusSidebar {
-            open: Some(true),
-            mode: Some(iris_plugin_sdk::api::SidebarTab::Plugins),
-        }
-    )));
-    let lib = &plugin.windows[&Id(1)].library;
-    assert_eq!(lib.page, SidebarPage::Discover);
-    assert!(lib.loading);
-    assert_eq!(lib.query, "原神");
-
-    // Clearing search returns to Discover / Recommend.
-    let _ = act(&mut plugin, &mut host, "lib.search.clear");
-    let lib = &plugin.windows[&Id(1)].library;
-    assert_eq!(lib.page, SidebarPage::Discover);
-    assert_eq!(lib.tab, crate::library::LibTab::Recommend);
-    assert!(lib.query.is_empty());
 }
 
 #[test]
@@ -374,15 +283,13 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
     assert_eq!(np.series_title, "三P教程");
     assert_eq!(np.owner, "UP丙");
 
+    // Parts are the host's business now (resolved playlist); the panel stays settings-only.
     let panel = sidebar(&opened).expect("sidebar");
     check_sidebar(panel);
-    let headings: Vec<_> = panel.sections.iter().map(|s| s.heading.as_str()).collect();
-    assert_eq!(headings, ["", "正在播放", "分P（3）"]);
-    let parts = &panel.sections[2].widgets;
-    assert!(matches!(
-        &parts[1],
-        Widget::ListItem { active: true, action_id, .. } if action_id == &format!("part.{}.1", np.serial)
-    ));
+    assert_eq!(
+        panel_headings(panel),
+        ["账号", "播放", "弹幕", "本机观看记录", ""]
+    );
 
     let badges = opened
         .iter()
@@ -419,13 +326,19 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
         HostCommand::OpenSourceEntry { source_id, entry_id, .. }
             if source_id == "popular" && entry_id == "ugc:BV1uv411q7Mv:557"
     )));
-    let cmds = act(&mut plugin, &mut host, &format!("part.{}.0", np.serial));
+    let cmds = act(&mut plugin, &mut host, "prev_part");
     assert!(cmds.iter().any(|c| matches!(
         c,
         HostCommand::OpenSourceEntry { entry_id, .. } if entry_id == "ugc:BV1uv411q7Mv:555"
     )));
-    // A card that has been replaced ignores its old list actions.
-    assert!(act(&mut plugin, &mut host, "part.999.0").is_empty());
+    // The dock badge and the toolbar's 选集 jump to the host playlist page.
+    assert!(matches!(
+        act(&mut plugin, &mut host, "focus_parts").as_slice(),
+        [HostCommand::FocusSidebar {
+            open: Some(true),
+            mode: Some(SidebarTab::Queue),
+        }]
+    ));
 
     // Progress ticks save watch position and reopen resumes from it via cached view (1 HTTP call!).
     plugin
@@ -457,10 +370,19 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
         c,
         HostCommand::SetToolbar { buttons } if buttons.len() == 1
     )));
-    // Idle sidebar now shows 继续观看 with the saved timestamp.
+    // The settings panel reports the saved progress and offers to clear it.
     let idle_panel = sidebar(&closed).expect("idle sidebar");
     check_sidebar(idle_panel);
-    assert!(idle_panel.sections.iter().any(|s| s.heading == "继续观看"));
+    assert!(
+        idle_panel
+            .sections
+            .iter()
+            .flat_map(|s| &s.widgets)
+            .any(|w| matches!(
+                w,
+                Widget::Button { action_id, .. } if action_id == "hist.clear"
+            ))
+    );
 
     // Reopening the same part hits view_cache (skips /view HTTP) and sets start_position_secs=42.
     host.tasks.clear();
@@ -625,7 +547,7 @@ fn manifest_declares_the_redesigned_entry_points() {
     manifest.validate().unwrap();
     assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.settings_command_id.as_deref(), Some("settings"));
-    for ev in ["media_ended", "media_closed", "workspace_changed"] {
+    for ev in ["media_ended", "media_closed"] {
         assert!(
             manifest.subscribe_events.iter().any(|e| e == ev),
             "missing subscribe_event {ev}"
@@ -649,6 +571,56 @@ fn manifest_declares_the_redesigned_entry_points() {
             "missing command {id}"
         );
     }
+}
+
+/// Iris's new sidebar shows one entry per plugin and turns its sources into tabs labelled
+/// with the text after the last 「 · 」, in manifest order. Ids stay stable (persisted state
+/// refers to them); the manifest and the runtime `SetSources` must agree.
+#[test]
+fn sources_are_named_as_sidebar_tabs_in_design_order() {
+    let manifest: iris_plugin_sdk::api::v2::Manifest =
+        serde_json::from_str(include_str!("../../plugin.json")).unwrap();
+    let expected = [
+        ("recommend", "推荐"),
+        ("popular", "热门"),
+        ("bangumi", "番剧"),
+        ("live", "直播"),
+        ("dynamic", "关注"),
+        ("favorites", "收藏"),
+        ("history", "历史"),
+    ];
+    let declared: Vec<(String, String)> = manifest
+        .sources
+        .iter()
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect();
+    let HostCommand::SetSources { sources } = crate::ui::sync_sources(false) else {
+        panic!("expected SetSources");
+    };
+    let runtime: Vec<(String, String)> = sources
+        .iter()
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect();
+    let want: Vec<(String, String)> = expected
+        .iter()
+        .map(|(id, tab)| ((*id).to_owned(), format!("{} · {tab}", manifest.name)))
+        .collect();
+    assert_eq!(declared, want);
+    assert_eq!(runtime, want);
+
+    // Context-menu commands become the playlist page's button row; the host strips the
+    // 「插件名：」 prefix, so every title must carry it.
+    let row: Vec<&str> = manifest
+        .commands
+        .iter()
+        .filter(|c| c.context_menu)
+        .map(|c| c.title.as_str())
+        .collect();
+    assert_eq!(row, ["哔哩哔哩：弹幕 开/关", "哔哩哔哩：刷新弹幕"]);
+    assert!(
+        row.iter()
+            .all(|t| t.starts_with(&format!("{}：", manifest.name)))
+    );
 }
 
 /// "B站模式" owns the sidebar (Iris v0.0.26+ `layout.exclusive_sidebar`): while it is active the

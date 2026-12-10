@@ -1,7 +1,7 @@
 //! Account flows (`Nav` WBI refresh, QR code login generation and polling) for `community.bilibili`.
 
 use crate::{
-    BilibiliPlugin, BrowseReply, HttpFlow, WindowState,
+    BilibiliPlugin, HttpFlow, WindowState,
     auth::{self, QrPollOutcome},
     ui,
 };
@@ -48,9 +48,7 @@ impl BilibiliPlugin {
                 let mut replayed_sources = std::collections::BTreeSet::new();
                 let pending = std::mem::take(&mut state.pending_wbi_browse);
                 for item in pending {
-                    if matches!(item.reply, BrowseReply::Host(_)) {
-                        replayed_sources.insert(item.source_id.clone());
-                    }
+                    replayed_sources.insert(item.source_id.clone());
                     cmds.extend(self.begin_browse(
                         state,
                         item.reply,
