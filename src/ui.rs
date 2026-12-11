@@ -277,51 +277,16 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
     badges
 }
 
-pub(crate) fn build_toolbar(prefs: &Preferences, state: &WindowState) -> Vec<ToolbarButton> {
-    let np = state.now_playing.as_ref().filter(|np| !np.is_live);
-    let has_parts = np.is_some_and(|np| np.playlist.len() > 1);
-    let mut buttons = vec![
+/// The dock toolbar keeps only 浏览. Iris already draws ⏮ / ⏭ for the list being played,
+/// so look-alike 上一P / 下一P buttons read as duplicates; 选集 and 弹幕 duplicate the
+/// `bili_np` / `bili_dm` status badges. 上一P / 下一P stay in the palette and can be bound to keys.
+pub(crate) fn build_toolbar(_prefs: &Preferences, _state: &WindowState) -> Vec<ToolbarButton> {
+    vec![
         ToolbarButtonBuilder::new("bili_tb_lib", "浏览", "library")
             .icon("filmstrip")
             .tooltip("在侧栏浏览哔哩哔哩推荐")
             .build(),
-    ];
-    if has_parts {
-        buttons.push(
-            ToolbarButtonBuilder::new("bili_tb_prev", "上一个", "prev_part")
-                .icon("prev")
-                .tooltip("上一P / 上一集")
-                .build(),
-        );
-        buttons.push(
-            ToolbarButtonBuilder::new("bili_tb_next", "下一个", "next_part")
-                .icon("next")
-                .accent(true)
-                .tooltip("下一P / 下一集")
-                .build(),
-        );
-        buttons.push(
-            ToolbarButtonBuilder::new("bili_tb_parts", "选集", "focus_parts")
-                .icon("layers")
-                .tooltip("在播放列表里查看全部分P / 选集")
-                .build(),
-        );
-    }
-    if np.is_some() {
-        buttons.push(
-            ToolbarButtonBuilder::new("bili_tb_dm", "弹幕", "toggle_danmaku")
-                .icon("subtitles")
-                .active(prefs.danmaku_enabled)
-                .accent(prefs.danmaku_enabled)
-                .tooltip(if prefs.danmaku_enabled {
-                    "关闭弹幕"
-                } else {
-                    "打开弹幕"
-                })
-                .build(),
-        );
-    }
-    buttons
+    ]
 }
 
 // ---------------------------------------------------------------------------
