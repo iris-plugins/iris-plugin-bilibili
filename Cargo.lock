@@ -135,7 +135,8 @@ dependencies = [
 [[package]]
 name = "iris-api"
 version = "0.0.1"
-source = "git+https://github.com/Alpenl/iris.git?tag=v0.0.27#6cb9f635a5396487f7a22f8811d988b2d478ce47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d48b40ef1f79037b900e21f02b584294b9a4969733d78764dbca2041bc2ef978"
 dependencies = [
  "serde",
 ]
@@ -156,7 +157,8 @@ dependencies = [
 [[package]]
 name = "iris-plugin-sdk"
 version = "0.0.1"
-source = "git+https://github.com/Alpenl/iris.git?tag=v0.0.27#6cb9f635a5396487f7a22f8811d988b2d478ce47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e8ba1a8a8058aefdc3a13b92aae5055bac65d5ef000be4007fa3536f2c007f9"
 dependencies = [
  "iris-api",
  "serde",
