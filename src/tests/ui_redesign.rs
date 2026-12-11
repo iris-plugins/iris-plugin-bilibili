@@ -309,16 +309,7 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
         })
         .expect("toolbar");
     let ids: Vec<_> = toolbar.iter().map(|b| b.action_id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "library",
-            "prev_part",
-            "next_part",
-            "focus_parts",
-            "toggle_danmaku"
-        ]
-    );
+    assert_eq!(ids, ["library"]);
 
     let cmds = act(&mut plugin, &mut host, "next_part");
     assert!(cmds.iter().any(|c| matches!(

@@ -12,7 +12,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 - **Fast Startup & Resume**:
   - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season metadata for quick part switching.
   - Persists local watch progress automatically, merges cloud history when signed in, and reports playback heartbeat progress.
-- **Status Bar & Toolbar**: Displays part position and danmaku state (click to toggle); toolbar shortcuts provide Browse, Previous/Next Part, Episodes (focuses Playlist), and Danmaku toggle.
+- **Status Bar & Toolbar**: Displays part position (click to pick a part in the Playlist) and danmaku state (click to toggle); the toolbar holds only Browse. Prev/Next Part are in the command palette and can be bound to keys in Iris shortcut settings (suggested `q` / `w`).
 - **Bilibili Mode Preset**: Available from the sidebar preset menu — locks the sidebar to Bilibili, opens Recommendations, and enables auto-next playback.
 
 ## Features
@@ -39,14 +39,14 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 | `notifications` | Display sign-in, sync, and playback feedback. |
 | `ui_sidebar` | Render the Account & Settings panel. |
 | `ui_status` | Show part progress and clickable danmaku status badge. |
-| `ui_toolbar` | Provide Browse, Prev/Next Part, Episodes, and Danmaku buttons. |
+| `ui_toolbar` | Provide the Browse button. |
 | `ui_overlay` | Render scrolling timed danmaku over the video viewport. |
 | `ui_modal` | Show QR sign-in, Cookie import, direct ID open, and Settings dialogs. |
 | `net_http` | Communicate with Bilibili API and CDN hosts declared in `plugin.json`. |
 
 ### Older Iris Versions
 
-Starting in `v0.2.0`, media browsing moved from the plugin panel to sources. On Iris `<= v0.0.28` (before the two-page sidebar), open Recommend/Popular/etc. under the `Sources` tab (`哔哩哔哩 · 推荐`, etc.); the plugin tab contains only account and settings, and multi-part switching uses the toolbar or command palette (`Prev/Next Part`).
+Starting in `v0.2.0`, media browsing moved from the plugin panel to sources. On Iris `<= v0.0.28` (before the two-page sidebar), open Recommend/Popular/etc. under the `Sources` tab (`哔哩哔哩 · 推荐`, etc.); the plugin tab contains only account and settings, and multi-part switching uses the command palette (`Prev/Next Part`).
 
 ## Installation
 
