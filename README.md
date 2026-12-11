@@ -1,3 +1,5 @@
+简体中文 · [English](README.en.md)
+
 # 哔哩哔哩插件（`community.bilibili` · Protocol 2 / ABI 2）
 
 面向 [Iris](https://github.com/Alpenl/iris)（建议使用带「播放列表 / 浏览」两页侧栏的版本，见下文「旧版 Iris」）的**独立哔哩哔哩 Wasm 沙箱插件**，完全基于公开的 `iris-plugin-sdk` 构建，零主体代码侵入。

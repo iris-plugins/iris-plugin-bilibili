@@ -1,7 +1,7 @@
 {
   "id": "community.bilibili",
   "name": "哔哩哔哩",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "Iris Community",
   "description": "面向 Iris 的哔哩哔哩 Wasm 插件：推荐 / 热门 / 番剧 / 直播 / 关注 / 收藏 / 历史七个来源、侧栏面板放账号与设置、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
   "protocol": 2,
