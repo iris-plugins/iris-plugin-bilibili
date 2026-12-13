@@ -195,7 +195,7 @@ impl BilibiliPlugin {
     pub(crate) fn focus_sidebar() -> HostCommand {
         HostCommand::FocusSidebar {
             open: Some(true),
-            mode: Some(SidebarTab::Plugins),
+            mode: Some(SidebarTab::Browse),
         }
     }
 }

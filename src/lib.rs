@@ -905,7 +905,7 @@ impl BilibiliPlugin {
             HostEvent::Action { id, value, .. } => {
                 self.handle_action(state, &id, value, host, now_secs)
             }
-            HostEvent::ModalSubmit { id, values } => {
+            HostEvent::ModalSubmit { id, values, .. } => {
                 self.handle_modal_submit(state, &id, &values, host, now_secs)
             }
             HostEvent::ModalCancel { id } => {
@@ -935,6 +935,8 @@ impl BilibiliPlugin {
             return vec![HostCommand::SourceError {
                 request_id,
                 message: "无法识别该哔哩哔哩视频/番剧/直播地址".into(),
+                focus_field: None,
+                kind: Default::default(),
             }];
         };
         let requested_entry_id = raw_target.to_owned();
@@ -979,6 +981,8 @@ impl BilibiliPlugin {
                     return vec![HostCommand::SourceError {
                         request_id,
                         message: format!("无法提交解析任务：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }];
                 }
                 if let (Some(kcid), Some(mixin)) = (prefetched_cid, self.wbi.mixin())
@@ -1048,6 +1052,8 @@ impl BilibiliPlugin {
                     vec![HostCommand::SourceError {
                         request_id,
                         message: format!("无法提交解析任务：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }]
                 } else {
                     Vec::new()
@@ -1087,6 +1093,8 @@ impl BilibiliPlugin {
                     vec![HostCommand::SourceError {
                         request_id,
                         message: format!("无法提交解析任务：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }]
                 } else {
                     Vec::new()
@@ -1126,6 +1134,8 @@ impl BilibiliPlugin {
                     vec![HostCommand::SourceError {
                         request_id,
                         message: format!("无法提交解析任务：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }]
                 } else {
                     Vec::new()
@@ -1152,6 +1162,8 @@ impl BilibiliPlugin {
                     vec![HostCommand::SourceError {
                         request_id,
                         message: format!("无法提交解析任务：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }]
                 } else {
                     Vec::new()
@@ -1175,6 +1187,8 @@ impl BilibiliPlugin {
                     vec![HostCommand::SourceError {
                         request_id,
                         message: format!("无法提交解析任务：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }]
                 } else {
                     Vec::new()

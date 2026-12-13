@@ -314,6 +314,8 @@ impl BilibiliPlugin {
             .map(|request_id| HostCommand::SourceError {
                 request_id,
                 message: "账号已切换，请刷新目录重试".into(),
+                focus_field: None,
+                kind: Default::default(),
             })
             .collect()
     }
@@ -383,6 +385,8 @@ impl BilibiliPlugin {
             .map(|request_id| HostCommand::SourceError {
                 request_id,
                 message: message.into(),
+                focus_field: None,
+                kind: Default::default(),
             })
             .collect();
         commands.extend(self.sync_ui(state));

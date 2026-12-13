@@ -172,7 +172,7 @@ fn library_opens_the_recommend_source_and_host_browse_harvests_cids() {
         [
             HostCommand::FocusSidebar {
                 open: Some(true),
-                mode: Some(SidebarTab::Plugins),
+                mode: Some(SidebarTab::Browse),
             },
             HostCommand::OpenSourceFolder { source_id, folder_id: None },
         ] if source_id == "recommend"
@@ -327,7 +327,7 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
         act(&mut plugin, &mut host, "focus_parts").as_slice(),
         [HostCommand::FocusSidebar {
             open: Some(true),
-            mode: Some(SidebarTab::Queue),
+            mode: Some(SidebarTab::Playlist),
         }]
     ));
 
@@ -621,7 +621,7 @@ fn sources_are_named_as_sidebar_tabs_in_design_order() {
 fn bili_mode_preset_claims_an_exclusive_sidebar() {
     let manifest: iris_plugin_sdk::api::v2::Manifest =
         serde_json::from_str(include_str!("../../plugin.json")).unwrap();
-    assert_eq!(manifest.api_version.as_deref(), Some("0.0.1"));
+    assert_eq!(manifest.api_version.as_deref(), Some("0.0.2"));
     let preset = manifest.preset.as_ref().expect("bili-mode preset");
     assert_eq!(preset.name, "B站模式");
     assert_eq!(preset.open_source_id.as_deref(), Some("recommend"));
@@ -629,7 +629,7 @@ fn bili_mode_preset_claims_an_exclusive_sidebar() {
     let layout = preset.layout.as_ref().unwrap();
     assert_eq!(
         layout.sidebar_mode,
-        Some(iris_plugin_sdk::api::SidebarTab::Plugins)
+        Some(iris_plugin_sdk::api::SidebarTab::Browse)
     );
     assert_eq!(layout.directory_open, Some(true));
     assert_eq!(layout.exclusive_sidebar, Some(true));

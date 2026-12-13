@@ -70,6 +70,8 @@ impl BilibiliPlugin {
                     vec![HostCommand::SourceError {
                         request_id,
                         message,
+                        focus_field: None,
+                        kind: Default::default(),
                     }]
                 }
             },
@@ -96,6 +98,8 @@ impl BilibiliPlugin {
                 Err(message) => vec![HostCommand::SourceError {
                     request_id,
                     message,
+                    focus_field: None,
+                    kind: Default::default(),
                 }],
             },
             HttpFlow::ResolveParallelPlay {
@@ -201,6 +205,8 @@ impl BilibiliPlugin {
                 Err(message) => vec![HostCommand::SourceError {
                     request_id,
                     message,
+                    focus_field: None,
+                    kind: Default::default(),
                 }],
             },
             _ => Vec::new(),
@@ -237,6 +243,8 @@ impl BilibiliPlugin {
             return vec![HostCommand::SourceError {
                 request_id,
                 message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
+                focus_field: None,
+                kind: Default::default(),
             }];
         }
         if state.pending_wbi_playurl.len() < 8 {
@@ -251,6 +259,8 @@ impl BilibiliPlugin {
         vec![HostCommand::SourceError {
             request_id,
             message: "待重试的 B站 解析请求过多，请稍后重试".into(),
+            focus_field: None,
+            kind: Default::default(),
         }]
     }
 
@@ -288,6 +298,8 @@ impl BilibiliPlugin {
             Err(message) => vec![HostCommand::SourceError {
                 request_id,
                 message,
+                focus_field: None,
+                kind: Default::default(),
             }],
         }
     }
@@ -322,7 +334,7 @@ impl BilibiliPlugin {
                     },
                     HostCommand::SourceError {
                         request_id,
-                        message: "系统时钟不可用，无法生成 B站 WBI 签名".into(),
+                        message: "系统时钟不可用，无法生成 B站 WBI 签名".into(),focus_field: None, kind: Default::default(), 
                     },
                 ];
             }
@@ -331,12 +343,16 @@ impl BilibiliPlugin {
                     return vec![HostCommand::SourceError {
                         request_id,
                         message: "获取 B站 WBI 签名密钥失败，请稍后重试".into(),
+                        focus_field: None,
+                        kind: Default::default(),
                     }];
                 }
                 if let Err(e) = self.ensure_nav_in_flight(state, host) {
                     return vec![HostCommand::SourceError {
                         request_id,
                         message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
+                        focus_field: None,
+                        kind: Default::default(),
                     }];
                 }
                 if state.pending_wbi_playurl.len() < 8 {
@@ -351,6 +367,8 @@ impl BilibiliPlugin {
                 return vec![HostCommand::SourceError {
                     request_id,
                     message: "待重试的 B站 解析请求过多，请稍后重试".into(),
+                    focus_field: None,
+                    kind: Default::default(),
                 }];
             };
             let mut params = vec![
@@ -390,6 +408,8 @@ impl BilibiliPlugin {
             vec![HostCommand::SourceError {
                 request_id,
                 message: format!("无法请求播放流：{}", error_message(e)),
+                focus_field: None,
+                kind: Default::default(),
             }]
         } else {
             Vec::new()

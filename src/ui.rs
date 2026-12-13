@@ -89,6 +89,7 @@ fn playback_widgets(prefs: &Preferences) -> Vec<Widget> {
             selected: prefs.preferred_qn.to_string(),
             options: qn_options(prefs.preferred_qn),
             action_id: Some("set_preferred_qn".into()),
+            visible_when: None,
         },
         Widget::Select {
             id: "preferred_codec".into(),
@@ -100,6 +101,7 @@ fn playback_widgets(prefs: &Preferences) -> Vec<Widget> {
                 opt("avc", "AVC（兼容性最好）"),
             ],
             action_id: Some("set_preferred_codec".into()),
+            visible_when: None,
         },
     ]
 }
@@ -111,6 +113,7 @@ fn danmaku_widgets(prefs: &Preferences) -> Vec<Widget> {
             label: "显示弹幕".into(),
             checked: prefs.danmaku_enabled,
             action_id: Some("set_danmaku_enabled".into()),
+            visible_when: None,
         },
         Widget::Slider {
             id: "danmaku_opacity".into(),
@@ -186,6 +189,7 @@ fn account_section(session: &StoredSession) -> SectionBuilder {
         .widget(Widget::Column {
             children: lines,
             gap: Some(2.0),
+            visible_when: None,
         })
         .button_group(vec![
             tip(pill("切换账号", "login", false), "重新扫码登录另一个账号"),
@@ -341,6 +345,7 @@ pub(crate) fn build_login_modal(qr: Option<&PendingQr>, qr_loading: bool) -> Plu
             placeholder: "SESSDATA=…; bili_jct=…; DedeUserID=…".into(),
             secret: true,
             action_id: None,
+            visible_when: None,
         })
         .submit_label("用 Cookie 登录")
         .cancel_label("关闭")
@@ -419,6 +424,7 @@ pub(crate) fn build_target_modal() -> PluginModal {
             placeholder: "BV1xx411c7mD / ep123456 / live:6 / https://b23.tv/…".into(),
             secret: false,
             action_id: None,
+            visible_when: None,
         })
         .submit_label("播放")
         .cancel_label("取消")
@@ -542,6 +548,7 @@ fn styled_label(
         color,
         size,
         bold,
+        visible_when: None,
     }
 }
 
@@ -550,6 +557,7 @@ fn note(children: Vec<Widget>) -> Widget {
     Widget::Column {
         children,
         gap: Some(4.0),
+        visible_when: None,
     }
 }
 
