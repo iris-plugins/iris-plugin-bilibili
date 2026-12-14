@@ -107,7 +107,7 @@ impl BilibiliPlugin {
             // Parts and episodes are listed by the host in the playlist page.
             "focus_parts" => cmds.push(HostCommand::FocusSidebar {
                 open: Some(true),
-                mode: Some(SidebarTab::Queue),
+                mode: Some(SidebarTab::Playlist),
             }),
             "toggle_danmaku" | "set_danmaku_enabled" => {
                 self.prefs.danmaku_enabled = match value.as_deref() {

@@ -18,15 +18,19 @@ use auth::{PendingQr, Preferences, StoredSession, WbiKeys};
 use catalog::BrowseKind;
 use danmaku::{DanmakuItem, SubtitleTrackMeta};
 use iris_plugin_sdk::{
-    api::v2::{
-        ErrorCode, Generation, HostCommand, HostEvent, Id,
-        enhance::OverlayWindow,
-        task::{CredentialBucket, Task},
-        task_result::StoreRead,
+    api::{
+        SourceErrorKind,
+        v2::{
+            ErrorCode, Generation, HostCommand, HostEvent, Id,
+            enhance::OverlayWindow,
+            task::{CredentialBucket, Task},
+            task_result::StoreRead,
+        },
     },
     client::{Host, completed},
     error_message,
     serde_json::{self, Value},
+    source::source_error,
 };
 use playback::VideoMeta;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -905,7 +909,7 @@ impl BilibiliPlugin {
             HostEvent::Action { id, value, .. } => {
                 self.handle_action(state, &id, value, host, now_secs)
             }
-            HostEvent::ModalSubmit { id, values } => {
+            HostEvent::ModalSubmit { id, values, .. } => {
                 self.handle_modal_submit(state, &id, &values, host, now_secs)
             }
             HostEvent::ModalCancel { id } => {
@@ -932,10 +936,12 @@ impl BilibiliPlugin {
         now_secs: u64,
     ) -> Vec<HostCommand> {
         let Some(target) = wbi::parse_target(raw_target) else {
-            return vec![HostCommand::SourceError {
+            return vec![source_error(
                 request_id,
-                message: "无法识别该哔哩哔哩视频/番剧/直播地址".into(),
-            }];
+                "无法识别该哔哩哔哩视频/番剧/直播地址",
+                SourceErrorKind::NotFound,
+                None,
+            )];
         };
         let requested_entry_id = raw_target.to_owned();
         match target {
@@ -976,10 +982,12 @@ impl BilibiliPlugin {
                     host,
                 );
                 if let Err(e) = res {
-                    return vec![HostCommand::SourceError {
+                    return vec![source_error(
                         request_id,
-                        message: format!("无法提交解析任务：{}", error_message(e)),
-                    }];
+                        format!("无法提交解析任务：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )];
                 }
                 if let (Some(kcid), Some(mixin)) = (prefetched_cid, self.wbi.mixin())
                     && now_secs > 0
@@ -1045,10 +1053,12 @@ impl BilibiliPlugin {
                     host,
                 );
                 if let Err(e) = res {
-                    vec![HostCommand::SourceError {
+                    vec![source_error(
                         request_id,
-                        message: format!("无法提交解析任务：{}", error_message(e)),
-                    }]
+                        format!("无法提交解析任务：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )]
                 } else {
                     Vec::new()
                 }
@@ -1084,10 +1094,12 @@ impl BilibiliPlugin {
                     host,
                 );
                 if let Err(e) = res {
-                    vec![HostCommand::SourceError {
+                    vec![source_error(
                         request_id,
-                        message: format!("无法提交解析任务：{}", error_message(e)),
-                    }]
+                        format!("无法提交解析任务：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )]
                 } else {
                     Vec::new()
                 }
@@ -1123,10 +1135,12 @@ impl BilibiliPlugin {
                     host,
                 );
                 if let Err(e) = res {
-                    vec![HostCommand::SourceError {
+                    vec![source_error(
                         request_id,
-                        message: format!("无法提交解析任务：{}", error_message(e)),
-                    }]
+                        format!("无法提交解析任务：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )]
                 } else {
                     Vec::new()
                 }
@@ -1149,10 +1163,12 @@ impl BilibiliPlugin {
                     host,
                 );
                 if let Err(e) = res {
-                    vec![HostCommand::SourceError {
+                    vec![source_error(
                         request_id,
-                        message: format!("无法提交解析任务：{}", error_message(e)),
-                    }]
+                        format!("无法提交解析任务：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )]
                 } else {
                     Vec::new()
                 }
@@ -1172,10 +1188,12 @@ impl BilibiliPlugin {
                     host,
                 );
                 if let Err(e) = res {
-                    vec![HostCommand::SourceError {
+                    vec![source_error(
                         request_id,
-                        message: format!("无法提交解析任务：{}", error_message(e)),
-                    }]
+                        format!("无法提交解析任务：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )]
                 } else {
                     Vec::new()
                 }

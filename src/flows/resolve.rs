@@ -7,10 +7,14 @@ use crate::{
     wbi,
 };
 use iris_plugin_sdk::{
-    api::v2::{HostCommand, Id, LogLevel},
+    api::{
+        SourceErrorKind,
+        v2::{HostCommand, Id, LogLevel},
+    },
     client::Host,
     error_message,
     serde_json::Value,
+    source::source_error,
 };
 
 impl BilibiliPlugin {
@@ -67,10 +71,12 @@ impl BilibiliPlugin {
                 }
                 Err(message) => {
                     state.parallel_resolves.remove(&request_id);
-                    vec![HostCommand::SourceError {
+                    vec![source_error(
                         request_id,
                         message,
-                    }]
+                        SourceErrorKind::Network,
+                        None,
+                    )]
                 }
             },
             HttpFlow::ResolveSeason {
@@ -93,10 +99,12 @@ impl BilibiliPlugin {
                         now_secs,
                     )
                 }
-                Err(message) => vec![HostCommand::SourceError {
+                Err(message) => vec![source_error(
                     request_id,
                     message,
-                }],
+                    SourceErrorKind::Network,
+                    None,
+                )],
             },
             HttpFlow::ResolveParallelPlay {
                 request_id,
@@ -198,10 +206,12 @@ impl BilibiliPlugin {
                         media: Box::new(media),
                     }]
                 }
-                Err(message) => vec![HostCommand::SourceError {
+                Err(message) => vec![source_error(
                     request_id,
                     message,
-                }],
+                    SourceErrorKind::Network,
+                    None,
+                )],
             },
             _ => Vec::new(),
         }
@@ -234,10 +244,12 @@ impl BilibiliPlugin {
         }
         self.wbi = WbiKeys::default();
         if let Err(e) = self.ensure_nav_in_flight(state, host) {
-            return vec![HostCommand::SourceError {
+            return vec![source_error(
                 request_id,
-                message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
-            }];
+                format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
+                SourceErrorKind::Network,
+                None,
+            )];
         }
         if state.pending_wbi_playurl.len() < 8 {
             state.pending_wbi_playurl.push(PendingWbiPlayurl {
@@ -248,10 +260,12 @@ impl BilibiliPlugin {
             });
             return Vec::new();
         }
-        vec![HostCommand::SourceError {
+        vec![source_error(
             request_id,
-            message: "待重试的 B站 解析请求过多，请稍后重试".into(),
-        }]
+            "待重试的 B站 解析请求过多，请稍后重试",
+            SourceErrorKind::Network,
+            None,
+        )]
     }
 
     fn finish_vod_media(
@@ -285,10 +299,12 @@ impl BilibiliPlugin {
                     media: Box::new(media),
                 }]
             }
-            Err(message) => vec![HostCommand::SourceError {
+            Err(message) => vec![source_error(
                 request_id,
                 message,
-            }],
+                SourceErrorKind::Network,
+                None,
+            )],
         }
     }
 
@@ -323,21 +339,27 @@ impl BilibiliPlugin {
                     HostCommand::SourceError {
                         request_id,
                         message: "系统时钟不可用，无法生成 B站 WBI 签名".into(),
+                        kind: SourceErrorKind::Config,
+                        focus_field: None,
                     },
                 ];
             }
             let Some(mixin) = self.wbi.mixin() else {
                 if retried_wbi {
-                    return vec![HostCommand::SourceError {
+                    return vec![source_error(
                         request_id,
-                        message: "获取 B站 WBI 签名密钥失败，请稍后重试".into(),
-                    }];
+                        "获取 B站 WBI 签名密钥失败，请稍后重试",
+                        SourceErrorKind::Network,
+                        None,
+                    )];
                 }
                 if let Err(e) = self.ensure_nav_in_flight(state, host) {
-                    return vec![HostCommand::SourceError {
+                    return vec![source_error(
                         request_id,
-                        message: format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
-                    }];
+                        format!("刷新 B站 WBI 签名密钥失败：{}", error_message(e)),
+                        SourceErrorKind::Network,
+                        None,
+                    )];
                 }
                 if state.pending_wbi_playurl.len() < 8 {
                     state.pending_wbi_playurl.push(PendingWbiPlayurl {
@@ -348,10 +370,12 @@ impl BilibiliPlugin {
                     });
                     return Vec::new();
                 }
-                return vec![HostCommand::SourceError {
+                return vec![source_error(
                     request_id,
-                    message: "待重试的 B站 解析请求过多，请稍后重试".into(),
-                }];
+                    "待重试的 B站 解析请求过多，请稍后重试",
+                    SourceErrorKind::Network,
+                    None,
+                )];
             };
             let mut params = vec![
                 ("cid", meta.cid.to_string()),
@@ -387,10 +411,12 @@ impl BilibiliPlugin {
             },
             host,
         ) {
-            vec![HostCommand::SourceError {
+            vec![source_error(
                 request_id,
-                message: format!("无法请求播放流：{}", error_message(e)),
-            }]
+                format!("无法请求播放流：{}", error_message(e)),
+                SourceErrorKind::Network,
+                None,
+            )]
         } else {
             Vec::new()
         }

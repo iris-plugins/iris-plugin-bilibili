@@ -6,13 +6,17 @@ use crate::{
     ui,
 };
 use iris_plugin_sdk::{
-    api::v2::{
-        HostCommand,
-        task::{CredentialBucket, Task},
+    api::{
+        SourceErrorKind,
+        v2::{
+            HostCommand,
+            task::{CredentialBucket, Task},
+        },
     },
     client::Host,
     error_message,
     serde_json::{self, Value},
+    source::source_error,
 };
 
 impl BilibiliPlugin {
@@ -86,10 +90,12 @@ impl BilibiliPlugin {
                             now_secs,
                         ));
                     } else {
-                        cmds.push(HostCommand::SourceError {
-                            request_id: item.request_id,
-                            message: "获取 B站 WBI 签名密钥失败，请稍后重试".into(),
-                        });
+                        cmds.push(source_error(
+                            item.request_id,
+                            "获取 B站 WBI 签名密钥失败，请稍后重试",
+                            SourceErrorKind::Network,
+                            None,
+                        ));
                     }
                 }
                 if state.needs_wbi_player_v2 && self.wbi.mixin().is_some() {

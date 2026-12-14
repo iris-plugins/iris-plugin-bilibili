@@ -35,6 +35,7 @@ fn cookie_login(plugin: &mut BilibiliPlugin, host: &mut MockHost, cookie: &str) 
             win(HostEvent::ModalSubmit {
                 id: "bili.login".into(),
                 values: BTreeMap::from([("cookie".into(), cookie.into())]),
+                action: None,
             }),
             host,
             NOW,
@@ -144,12 +145,11 @@ fn logout_revokes_the_initial_secret_read() {
             HostEvent::Init {
                 protocol: 2,
                 abi: 2,
-                api_version: "0.0.1".into(),
+                api_version: "0.0.2".into(),
                 host_version: "0.0.2".into(),
                 role: Role::Control,
                 generation: Generation::default(),
                 capabilities: Default::default(),
-                features: Default::default(),
                 snapshot: None,
             },
             &mut host,

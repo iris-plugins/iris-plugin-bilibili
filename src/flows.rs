@@ -8,14 +8,18 @@ use crate::{
     danmaku, ui,
 };
 use iris_plugin_sdk::{
-    api::v2::{
-        ErrorCode, HostCommand, Id, LogLevel,
-        task::Task,
-        task_result::{HttpResult, ReadResult, StoreWrite},
+    api::{
+        SourceErrorKind,
+        v2::{
+            ErrorCode, HostCommand, Id, LogLevel,
+            task::Task,
+            task_result::{HttpResult, ReadResult, StoreWrite},
+        },
     },
     client::{Host, completed},
     error_message,
     serde_json::{self, Value},
+    source::source_error,
 };
 use std::collections::BTreeMap;
 
@@ -68,10 +72,12 @@ impl BilibiliPlugin {
                     request_id,
                     page: Box::new(page),
                 }],
-                Err(message) => vec![HostCommand::SourceError {
+                Err(message) => vec![source_error(
                     request_id,
                     message,
-                }],
+                    SourceErrorKind::Network,
+                    None,
+                )],
             };
         }
         state.browse_page = None;
@@ -171,10 +177,12 @@ impl BilibiliPlugin {
 
     /// Answers a failed browse with a `SourceError` for the host.
     pub(crate) fn browse_failed(&self, reply: Id, message: String) -> Vec<HostCommand> {
-        vec![HostCommand::SourceError {
-            request_id: reply,
-            message,
-        }]
+        let kind = if message.contains("登录") || message.contains("SESSDATA") {
+            SourceErrorKind::Auth
+        } else {
+            SourceErrorKind::Network
+        };
+        vec![source_error(reply, message, kind, None)]
     }
 
     pub(crate) fn persist_prefs(&self, host: &mut impl Host) {
@@ -367,9 +375,13 @@ impl BilibiliPlugin {
                 cmds.extend(
                     std::mem::take(&mut state.pending_wbi_playurl)
                         .into_iter()
-                        .map(|item| HostCommand::SourceError {
-                            request_id: item.request_id,
-                            message: message.clone(),
+                        .map(|item| {
+                            source_error(
+                                item.request_id,
+                                message.clone(),
+                                SourceErrorKind::Network,
+                                None,
+                            )
                         }),
                 );
                 cmds
@@ -390,9 +402,9 @@ impl BilibiliPlugin {
                     pr.play_in_flight = false;
                     if pr.meta.is_some() {
                         state.parallel_resolves.remove(request_id);
-                        return vec![HostCommand::SourceError {
-                            request_id: *request_id,
-                            message: if code == ErrorCode::Denied {
+                        return vec![source_error(
+                            *request_id,
+                            if code == ErrorCode::Denied {
                                 format!(
                                     "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
                                     error_message(code)
@@ -400,7 +412,9 @@ impl BilibiliPlugin {
                             } else {
                                 format!("哔哩哔哩网络请求失败 ({})", error_message(code))
                             },
-                        }];
+                            SourceErrorKind::Network,
+                            None,
+                        )];
                     }
                 }
                 Vec::new()
@@ -411,9 +425,9 @@ impl BilibiliPlugin {
             | HttpFlow::ResolveVodPlay { request_id, .. }
             | HttpFlow::ResolveLivePlay { request_id, .. } => {
                 state.parallel_resolves.remove(request_id);
-                vec![HostCommand::SourceError {
-                    request_id: *request_id,
-                    message: if code == ErrorCode::Denied {
+                vec![source_error(
+                    *request_id,
+                    if code == ErrorCode::Denied {
                         format!(
                             "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
                             error_message(code)
@@ -421,7 +435,9 @@ impl BilibiliPlugin {
                     } else {
                         format!("哔哩哔哩网络请求失败 ({})", error_message(code))
                     },
-                }]
+                    SourceErrorKind::Network,
+                    None,
+                )]
             }
             HttpFlow::QrGenerate { .. } | HttpFlow::QrPoll { manual: true, .. } => {
                 vec![ui::toast(if code == ErrorCode::Denied {
@@ -468,10 +484,12 @@ impl BilibiliPlugin {
             .map(|(_, v)| v.clone())
             .unwrap_or(job.final_url);
         if loc.contains("b23.tv") {
-            vec![HostCommand::SourceError {
+            vec![source_error(
                 request_id,
-                message: "短链接未跳转到有效的 bilibili 地址".into(),
-            }]
+                "短链接未跳转到有效的 bilibili 地址",
+                SourceErrorKind::NotFound,
+                None,
+            )]
         } else {
             self.begin_resolve_target(state, request_id, &source_id, &loc, variant, host, now_secs)
         }
@@ -645,10 +663,12 @@ impl BilibiliPlugin {
                             page: Box::new(page),
                         }]
                     }
-                    Err(message) => vec![HostCommand::SourceError {
+                    Err(message) => vec![source_error(
                         request_id,
                         message,
-                    }],
+                        SourceErrorKind::Network,
+                        None,
+                    )],
                 }
             }
             flow @ (HttpFlow::ResolveView { .. }
