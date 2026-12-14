@@ -1271,3 +1271,78 @@ fn history_preserves_business_cursor_favorites_uses_attr_bitmask_and_media_advan
         matches!(reissued_task, Task::HttpStart { url, .. } if url.contains("/x/web-interface/popular"))
     );
 }
+
+#[test]
+fn live_keeps_ts_selectable_when_multiple_fmp4_mirrors_are_available() {
+    let format = |name: &str| {
+        let urls = (0..4)
+            .map(|i| json!({"host":format!("https://cdn{i}.bilivideo.com"), "extra":"?signed=yes"}))
+            .collect::<Vec<_>>();
+        json!({"format_name":name,"codec":[{"codec_name":"avc","base_url":format!("/{name}/live.m3u8"),"url_info":urls}]})
+    };
+    let response = json!({"code":0,"data":{"live_status":1,"playurl_info":{"playurl":{"stream":[
+        {"protocol_name":"http_hls","format":[format("ts"),format("fmp4")]}
+    ]}}}});
+    let resolve = |variant: Option<&str>| {
+        playback::build_live_media(
+            &response,
+            6,
+            variant,
+            None,
+            "live",
+            &StoredSession::default(),
+        )
+        .unwrap()
+        .stream
+    };
+    let live = resolve(None);
+    assert!(live.is_live);
+    let StreamSource::DirectHttp { primary, .. } = &live.source else {
+        panic!("missing HLS")
+    };
+    assert!(primary.url.ends_with("/fmp4/live.m3u8?signed=yes"));
+    let ts = live
+        .variants
+        .iter()
+        .find(|v| v.label.contains("TS"))
+        .unwrap();
+    let switched = resolve(Some(&ts.id));
+    let StreamSource::DirectHttp { primary, .. } = &switched.source else {
+        panic!("missing TS")
+    };
+    assert!(primary.url.ends_with("/ts/live.m3u8?signed=yes"));
+    assert_eq!(switched.active_variant.as_deref(), Some(ts.id.as_str()));
+}
+
+#[test]
+fn dense_danmaku_reaches_the_entire_window_and_keeps_the_same_visible_cues() {
+    use iris_plugin_sdk::api::v2::{CHUNK_LIMIT, WireU64, enhance::CueLayout};
+    let items: Vec<_> = (0..6000)
+        .map(|i| DanmakuItem {
+            id: format!("dm.{i}"),
+            start_ms: i * 30,
+            duration_ms: 8000,
+            layout: CueLayout::Scroll,
+            size: 25,
+            rgb: 0xffffff,
+            text: "\"".repeat(240),
+        })
+        .collect();
+    let window = |start| OverlayWindow {
+        start_ms: WireU64(start),
+        end_ms: WireU64(start + 150_000),
+        revision: Id(1),
+    };
+    let a = danmaku::cues_for_window(&items, &window(1000), 80);
+    let b = danmaku::cues_for_window(&items, &window(16000), 80);
+    assert!(a.last().unwrap().start_ms.0 > 149_000);
+    let visible = |cues: &[iris_plugin_sdk::api::v2::enhance::TimedCue]| {
+        cues.iter()
+            .filter(|c| (38_001..=46_000).contains(&c.start_ms.0))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(!visible(&a).is_empty());
+    assert_eq!(visible(&a), visible(&b));
+    assert!(serde_json::to_vec(&a).unwrap().len() <= CHUNK_LIMIT);
+}

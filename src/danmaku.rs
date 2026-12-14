@@ -78,6 +78,8 @@ pub struct SubtitleTrackMeta {
     pub url: String,
 }
 
+const SCROLL_MS: u64 = 8_000;
+
 pub fn parse_danmaku_xml(xml: &str) -> Vec<DanmakuItem> {
     let Ok(doc) = roxmltree::Document::parse_with_options(
         xml,
@@ -122,7 +124,7 @@ pub fn parse_danmaku_xml(xml: &str) -> Vec<DanmakuItem> {
         let (layout, duration_ms) = match mode {
             4 => (CueLayout::Bottom, 4_500u64),
             5 => (CueLayout::Top, 4_500u64),
-            1..=3 => (CueLayout::Scroll, 8_000u64),
+            1..=3 => (CueLayout::Scroll, SCROLL_MS),
             _ => continue, // Skip advanced scripted mode 7/8/9 for clean viewport readability.
         };
         let clean = crate::auth::sanitize_text(raw_text, 240);
@@ -156,32 +158,44 @@ pub fn cues_for_window(
         return Vec::new();
     }
     let alpha = ((u32::from(opacity_pct.clamp(10, 100)) * 255) / 100) as u8;
-    let first = items.partition_point(|d| d.start_ms < start_bound);
+    // A single prefix cap can be exhausted by expired cues in the 30 s lookback.
+    // Sample whole, media-aligned scroll intervals so the same cue IDs survive
+    // window advances. A 150 s window spans at most 20 intervals, keeping even
+    // fully escaped 240-byte comments within the host's 1 MiB blob limit.
+    const PER_INTERVAL: usize = 64;
+    let first = items.partition_point(|d| d.start_ms / SCROLL_MS < start_bound / SCROLL_MS);
+    let last = items.partition_point(|d| d.start_ms / SCROLL_MS <= (end_bound - 1) / SCROLL_MS);
     let mut out = Vec::with_capacity(128);
-    for item in &items[first..] {
-        if item.start_ms >= end_bound || out.len() >= 240 {
-            break;
+    for group in
+        items[first..last].chunk_by(|a, b| a.start_ms / SCROLL_MS == b.start_ms / SCROLL_MS)
+    {
+        let count = group.len().min(PER_INTERVAL);
+        for i in 0..count {
+            let item = &group[i * group.len() / count];
+            if !(start_bound..end_bound).contains(&item.start_ms) {
+                continue;
+            }
+            let max_dur = end_bound.saturating_sub(item.start_ms);
+            let dur = item.duration_ms.min(max_dur);
+            if dur < 500 {
+                continue;
+            }
+            let color = Color::Hex(format!("#{:06X}{alpha:02X}", item.rgb));
+            out.push(TimedCue {
+                id: item.id.clone(),
+                start_ms: WireU64(item.start_ms),
+                duration_ms: WireU64(dur),
+                layout: item.layout.clone(),
+                content: CueContent::Text {
+                    opacity: None,
+                    bg: None,
+                    text: item.text.clone(),
+                    size: item.size,
+                    color,
+                    bold: false,
+                },
+            });
         }
-        let max_dur = end_bound.saturating_sub(item.start_ms);
-        let dur = item.duration_ms.min(max_dur);
-        if dur < 500 {
-            continue;
-        }
-        let color = Color::Hex(format!("#{:06X}{alpha:02X}", item.rgb));
-        out.push(TimedCue {
-            id: item.id.clone(),
-            start_ms: WireU64(item.start_ms),
-            duration_ms: WireU64(dur),
-            layout: item.layout.clone(),
-            content: CueContent::Text {
-                opacity: None,
-                bg: None,
-                text: item.text.clone(),
-                size: item.size,
-                color,
-                bold: false,
-            },
-        });
     }
     out
 }

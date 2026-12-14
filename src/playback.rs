@@ -433,7 +433,8 @@ pub fn build_live_media(
         .and_then(Value::as_array)
         .ok_or_else(|| "未返回可用直播流".to_owned())?;
 
-    let mut hls_urls = Vec::new();
+    let mut fmp4_urls = Vec::new();
+    let mut ts_urls = Vec::new();
     let mut flv_urls = Vec::new();
     for proto in streams {
         let pname = proto
@@ -444,6 +445,12 @@ pub fn build_live_media(
             continue;
         };
         for fmt in formats {
+            let urls = match pname {
+                "http_hls" if fmt["format_name"] == "fmp4" => &mut fmp4_urls,
+                "http_hls" => &mut ts_urls,
+                "http_stream" => &mut flv_urls,
+                _ => continue,
+            };
             let Some(codecs) = fmt.get("codec").and_then(Value::as_array) else {
                 continue;
             };
@@ -458,10 +465,8 @@ pub fn build_live_media(
                         let extra = info.get("extra").and_then(Value::as_str).unwrap_or("");
                         if host.starts_with("http://") || host.starts_with("https://") {
                             let full = format!("{host}{base_url}{extra}");
-                            if pname == "http_hls" {
-                                hls_urls.push(full);
-                            } else {
-                                flv_urls.push(full);
+                            if url_port_allowed(&full) {
+                                urls.push(full);
                             }
                         }
                     }
@@ -469,20 +474,24 @@ pub fn build_live_media(
             }
         }
     }
-    if hls_urls.iter().any(|u| url_port_allowed(u)) {
-        hls_urls.retain(|u| url_port_allowed(u));
+    for urls in [&mut fmp4_urls, &mut ts_urls, &mut flv_urls] {
+        urls.sort_by_key(|u| cdn_priority(u));
+        urls.dedup();
     }
-    hls_urls.sort_by_key(|u| cdn_priority(u));
-    hls_urls.dedup();
-    if flv_urls.iter().any(|u| url_port_allowed(u)) {
-        flv_urls.retain(|u| url_port_allowed(u));
+    // Prefer short fMP4 segments on comparable CDNs. Keep TS mirrors selectable
+    // even when several codecs and hosts are returned for the same format.
+    let mut hls = Vec::new();
+    for (format, urls) in [("fMP4", fmp4_urls), ("TS", ts_urls)] {
+        for (i, url) in urls.into_iter().take(4).enumerate() {
+            hls.push((format!("HLS {format} · 线路 {}", i + 1), url));
+        }
     }
-    flv_urls.sort_by_key(|u| cdn_priority(u));
-    flv_urls.dedup();
-    let mut candidates: Vec<(String, String, String)> = Vec::new();
-    for (i, u) in hls_urls.into_iter().take(4).enumerate() {
-        candidates.push((format!("hls.{i}"), format!("HLS · 线路 {}", i + 1), u));
-    }
+    hls.sort_by_key(|(_, u)| cdn_priority(u));
+    let mut candidates: Vec<_> = hls
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, u))| (format!("hls.{i}"), label, u))
+        .collect();
     for (i, u) in flv_urls.into_iter().take(2).enumerate() {
         candidates.push((format!("flv.{i}"), format!("FLV · 线路 {}", i + 1), u));
     }
