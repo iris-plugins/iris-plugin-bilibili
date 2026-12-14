@@ -71,6 +71,8 @@ impl BilibiliPlugin {
                 Err(message) => vec![HostCommand::SourceError {
                     request_id,
                     message,
+                    focus_field: None,
+                    kind: Default::default(),
                 }],
             };
         }
@@ -174,6 +176,8 @@ impl BilibiliPlugin {
         vec![HostCommand::SourceError {
             request_id: reply,
             message,
+            focus_field: None,
+            kind: Default::default(),
         }]
     }
 
@@ -370,6 +374,8 @@ impl BilibiliPlugin {
                         .map(|item| HostCommand::SourceError {
                             request_id: item.request_id,
                             message: message.clone(),
+                            focus_field: None,
+                            kind: Default::default(),
                         }),
                 );
                 cmds
@@ -400,6 +406,8 @@ impl BilibiliPlugin {
                             } else {
                                 format!("哔哩哔哩网络请求失败 ({})", error_message(code))
                             },
+                            focus_field: None,
+                            kind: Default::default(),
                         }];
                     }
                 }
@@ -421,6 +429,8 @@ impl BilibiliPlugin {
                     } else {
                         format!("哔哩哔哩网络请求失败 ({})", error_message(code))
                     },
+                    focus_field: None,
+                    kind: Default::default(),
                 }]
             }
             HttpFlow::QrGenerate { .. } | HttpFlow::QrPoll { manual: true, .. } => {
@@ -471,6 +481,8 @@ impl BilibiliPlugin {
             vec![HostCommand::SourceError {
                 request_id,
                 message: "短链接未跳转到有效的 bilibili 地址".into(),
+                focus_field: None,
+                kind: Default::default(),
             }]
         } else {
             self.begin_resolve_target(state, request_id, &source_id, &loc, variant, host, now_secs)
@@ -648,6 +660,8 @@ impl BilibiliPlugin {
                     Err(message) => vec![HostCommand::SourceError {
                         request_id,
                         message,
+                        focus_field: None,
+                        kind: Default::default(),
                     }],
                 }
             }

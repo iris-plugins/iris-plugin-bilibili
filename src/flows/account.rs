@@ -89,6 +89,8 @@ impl BilibiliPlugin {
                         cmds.push(HostCommand::SourceError {
                             request_id: item.request_id,
                             message: "获取 B站 WBI 签名密钥失败，请稍后重试".into(),
+                            focus_field: None,
+                            kind: Default::default(),
                         });
                     }
                 }

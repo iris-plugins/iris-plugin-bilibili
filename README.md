@@ -2,7 +2,7 @@
 
 # 哔哩哔哩插件（`community.bilibili` · Protocol 2 / ABI 2）
 
-面向 [Iris](https://github.com/Alpenl/iris)（建议使用带「播放列表 / 浏览」两页侧栏的版本，见下文「旧版 Iris」）的**独立哔哩哔哩 Wasm 沙箱插件**，完全基于公开的 `iris-plugin-sdk` 构建，零主体代码侵入。
+面向 [Iris](https://github.com/Alpenl/iris)（需要 v0.0.41 或更新版本，见下文「旧版 Iris」）的**独立哔哩哔哩 Wasm 沙箱插件**，完全基于公开的 `iris-plugin-sdk` 构建，零主体代码侵入。
 
 ## 界面一览（v0.2.0）
 
@@ -30,7 +30,7 @@
 
 ### 旧版 Iris
 
-v0.2.0 把内容从插件面板移到了来源里。在还没有两页侧栏的旧版 Iris 上：推荐、热门等内容要从侧栏的「来源」页签进入（每个标签是一个独立来源，名字是「哔哩哔哩 · 推荐」这样）；插件页签里只剩账号和设置；旧版 Iris 不列出分P / 剧集，用命令面板里的「上一P / 下一P」切换。「B站模式」预设在旧版 Iris 上会独占侧栏并只显示插件面板，此时请改用普通布局浏览内容。
+v0.2.3 起使用插件接口 `0.0.2`，只能装在 Iris v0.0.41 及更新版本上。Iris v0.0.40 及更早的版本请用 [v0.2.2](https://github.com/iris-plugins/iris-plugin-bilibili/releases/tag/v0.2.2)。
 
 ## 安装方式
 
