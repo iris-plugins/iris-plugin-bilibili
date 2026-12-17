@@ -15,7 +15,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
   - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season metadata for quick part switching.
   - Persists local watch progress automatically, merges cloud history when signed in, and reports playback heartbeat progress.
 - **Status Bar & Toolbar**: Displays part position (click to pick a part in the Playlist) and danmaku state (click to toggle); the toolbar holds only Browse. Prev/Next Part are in the command palette and can be bound to keys in Iris shortcut settings (suggested `q` / `w`).
-- **Bilibili Mode Preset**: Available from the sidebar preset menu — locks the sidebar to Bilibili, opens Recommendations, and enables auto-next playback.
+- **Bilibili Mode Preset**: Available from the workspace preset menu — locks the sidebar to Bilibili, opens Recommendations, and enables auto-next playback.
 
 ## Features
 
@@ -50,12 +50,12 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 ## Installation
 
 ### Option 1: Install from GitHub inside Iris (Recommended)
-1. Open **Iris → Settings → Plugins → Discover → Manual Install → GitHub Repo…**.
+1. Open **Iris → Settings → Plugins → Discover → Manual Install → GitHub Repository…**.
 2. Enter `iris-plugins/iris-plugin-bilibili`. Iris verifies `SHA256SUMS` from Releases and opens the permission review prompt.
 
 ### Option 2: Manual `.irisplugin` Install
 1. Download the latest `community.bilibili.irisplugin` (and `SHA256SUMS`) from **Releases**.
-2. Open **Iris → Settings → Plugins → Install Plugin Package**, select the archive, and confirm permissions.
+2. Open **Iris → Settings → Plugins → Discover → Manual Install → Local Package…**, select the archive, and confirm permissions.
 
 ## Compatibility & Verified Platforms
 
