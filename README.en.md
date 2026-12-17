@@ -2,7 +2,9 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (recommended with Iris `v0.0.29+` featuring the two-page `Playlist / Browse` sidebar; see **Older Iris Versions** below), built on the public `iris-plugin-sdk` with zero changes to Iris core.
+For Iris v0.0.43, use release 0.2.4 (API `0.0.3`). If already installed from GitHub, check for updates in Settings → Plugins to keep your existing data.
+
+A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.43`, Plugin API `0.0.3`), built on the public `iris-plugin-sdk` with zero changes to Iris core.
 
 ## Overview (`v0.2.x`)
 
@@ -44,9 +46,6 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 | `ui_modal` | Show QR sign-in, Cookie import, direct ID open, and Settings dialogs. |
 | `net_http` | Communicate with Bilibili API and CDN hosts declared in `plugin.json`. |
 
-### Older Iris Versions
-
-Starting in `v0.2.0`, media browsing moved from the plugin panel to sources. On Iris `<= v0.0.28` (before the two-page sidebar), open Recommend/Popular/etc. under the `Sources` tab (`哔哩哔哩 · 推荐`, etc.); the plugin tab contains only account and settings, and multi-part switching uses the command palette (`Prev/Next Part`).
 
 ## Installation
 
@@ -60,7 +59,7 @@ Starting in `v0.2.0`, media browsing moved from the plugin panel to sources. On 
 
 ## Compatibility & Verified Platforms
 
-- **Iris version**: Protocol 2 / ABI 2, Plugin API `0.0.1` (`Iris v0.0.27+`; best with `v0.0.29+`).
+- **Iris v0.0.43** · Protocol 2 / ABI 2 · API `0.0.3`.
 - **Verified platforms**: Offline unit tests (`cargo test --locked`), Clippy (native + `wasm32-unknown-unknown`), and reproducible Wasm packaging verified on macOS, Windows, and Linux CI (`ubuntu-24.04`).
 
 ## Local Development & Reproducible Packaging
