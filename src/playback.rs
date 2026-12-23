@@ -478,20 +478,20 @@ pub fn build_live_media(
         urls.sort_by_key(|u| cdn_priority(u));
         urls.dedup();
     }
-    // Prefer short fMP4 segments on comparable CDNs. Keep TS mirrors selectable
-    // even when several codecs and hosts are returned for the same format.
-    let mut hls = Vec::new();
-    for (format, urls) in [("fMP4", fmp4_urls), ("TS", ts_urls)] {
+    // A switch resolves the room again. Rank within each format before
+    // sorting for display so changes in one group cannot renumber the other.
+    let mut candidates = Vec::new();
+    for (id, label, urls) in [("hls.fmp4", "fMP4", fmp4_urls), ("hls.ts", "TS", ts_urls)] {
         for (i, url) in urls.into_iter().take(4).enumerate() {
-            hls.push((format!("HLS {format} · 线路 {}", i + 1), url));
+            candidates.push((
+                format!("{id}.{i}"),
+                format!("HLS {label} · 线路 {}", i + 1),
+                url,
+            ));
         }
     }
-    hls.sort_by_key(|(_, u)| cdn_priority(u));
-    let mut candidates: Vec<_> = hls
-        .into_iter()
-        .enumerate()
-        .map(|(i, (label, u))| (format!("hls.{i}"), label, u))
-        .collect();
+    // Stable sort keeps short fMP4 segments ahead of TS on comparable CDNs.
+    candidates.sort_by_key(|(_, _, u)| cdn_priority(u));
     for (i, u) in flv_urls.into_iter().take(2).enumerate() {
         candidates.push((format!("flv.{i}"), format!("FLV · 线路 {}", i + 1), u));
     }

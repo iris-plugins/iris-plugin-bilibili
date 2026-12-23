@@ -1283,9 +1283,9 @@ fn live_keeps_ts_selectable_when_multiple_fmp4_mirrors_are_available() {
     let response = json!({"code":0,"data":{"live_status":1,"playurl_info":{"playurl":{"stream":[
         {"protocol_name":"http_hls","format":[format("ts"),format("fmp4")]}
     ]}}}});
-    let resolve = |variant: Option<&str>| {
+    let resolve = |response: &serde_json::Value, variant: Option<&str>| {
         playback::build_live_media(
-            &response,
+            response,
             6,
             variant,
             None,
@@ -1295,7 +1295,7 @@ fn live_keeps_ts_selectable_when_multiple_fmp4_mirrors_are_available() {
         .unwrap()
         .stream
     };
-    let live = resolve(None);
+    let live = resolve(&response, None);
     assert!(live.is_live);
     let StreamSource::DirectHttp { primary, .. } = &live.source else {
         panic!("missing HLS")
@@ -1306,11 +1306,23 @@ fn live_keeps_ts_selectable_when_multiple_fmp4_mirrors_are_available() {
         .iter()
         .find(|v| v.label.contains("TS"))
         .unwrap();
-    let switched = resolve(Some(&ts.id));
+    // The room is resolved again on each switch. A changed CDN
+    // priority must not silently select a different TS line.
+    let mut changed = response.clone();
+    let mirrors = changed
+        .pointer_mut("/data/playurl_info/playurl/stream/0/format/1/codec/0/url_info")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    mirrors[0]["host"] = json!("https://mirror.mcdn.bilivideo.com");
+    let switched = resolve(&changed, Some(&ts.id));
     let StreamSource::DirectHttp { primary, .. } = &switched.source else {
         panic!("missing TS")
     };
-    assert!(primary.url.ends_with("/ts/live.m3u8?signed=yes"));
+    assert_eq!(
+        primary.url,
+        "https://cdn0.bilivideo.com/ts/live.m3u8?signed=yes"
+    );
     assert_eq!(switched.active_variant.as_deref(), Some(ts.id.as_str()));
 }
 

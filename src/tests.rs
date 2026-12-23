@@ -450,13 +450,13 @@ fn raw_deflate_danmaku_denied_hint_and_direct_http_variants_comply_with_host_rul
     ));
 
     let live_json: Value = serde_json::from_str(
-        r#"{"code":0,"data":{"live_status":1,"playurl_info":{"playurl":{"stream":[{"protocol_name":"http_hls","format":[{"codec":[{"base_url":"/live.m3u8","url_info":[{"host":"https://cn-hbwh.bilivideo.com","extra":"?a=1"},{"host":"https://upos-sz-live.bilivideo.com","extra":"?b=2"}]}]}]}]}}}}"#,
+        r#"{"code":0,"data":{"live_status":1,"playurl_info":{"playurl":{"stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"base_url":"/live.m3u8","url_info":[{"host":"https://cn-hbwh.bilivideo.com","extra":"?a=1"},{"host":"https://upos-sz-live.bilivideo.com","extra":"?b=2"}]}]}]}]}}}}"#,
     )
     .unwrap();
     let live = playback::build_live_media(
         &live_json,
         6,
-        Some("hls.1"),
+        Some("hls.ts.1"),
         None,
         "live",
         &StoredSession::default(),
