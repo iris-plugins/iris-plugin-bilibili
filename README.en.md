@@ -2,9 +2,9 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-For Iris v0.0.43, use release 0.2.4 (API `0.0.3`). If already installed from GitHub, check for updates in Settings → Plugins to keep your existing data.
+For Iris v0.0.43 and later, including v0.0.59, use release 0.2.4 (API `0.0.3`). If already installed from GitHub, check for updates in Settings → Plugins to keep your existing data.
 
-A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.43`, Plugin API `0.0.3`), built on the public `iris-plugin-sdk` with zero changes to Iris core.
+A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.43` or later, Plugin API `0.0.3`), built on the public `iris-plugin-sdk` with zero changes to Iris core.
 
 ## Overview (`v0.2.x`)
 
@@ -58,7 +58,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 
 ## Compatibility & Verified Platforms
 
-- **Iris v0.0.43** · Protocol 2 / ABI 2 · API `0.0.3`.
+- **Iris v0.0.43 or later** · Protocol 2 / ABI 2 · API `0.0.3`.
 - **Verified platforms**: Offline unit tests (`cargo test --locked`), Clippy (native + `wasm32-unknown-unknown`), and reproducible Wasm packaging verified on macOS, Windows, and Linux CI (`ubuntu-24.04`).
 
 ## Local Development & Reproducible Packaging
