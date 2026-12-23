@@ -46,7 +46,6 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 | `ui_modal` | Show QR sign-in, Cookie import, direct ID open, and Settings dialogs. |
 | `net_http` | Communicate with Bilibili API and CDN hosts declared in `plugin.json`. |
 
-
 ## Installation
 
 ### Option 1: Install from GitHub inside Iris (Recommended)
