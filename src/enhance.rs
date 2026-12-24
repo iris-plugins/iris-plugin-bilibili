@@ -168,7 +168,14 @@ impl BilibiliPlugin {
         if state.danmaku.is_empty() {
             return Vec::new();
         }
-        let cues = danmaku::cues_for_window(&state.danmaku, win, self.prefs.danmaku_opacity);
+        let cues = danmaku::cues_for_window_with_settings(
+            &state.danmaku,
+            win,
+            self.prefs.danmaku_opacity,
+            self.prefs.danmaku_area,
+            self.prefs.danmaku_density,
+            self.prefs.danmaku_speed,
+        );
         let Ok(bytes) = serde_json::to_vec(&cues) else {
             return Vec::new();
         };

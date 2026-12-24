@@ -3,6 +3,7 @@
 use crate::{
     BilibiliPlugin, HttpFlow, WindowState,
     auth::StoredSession,
+    danmaku_settings,
     library::{MODAL_LOGIN, MODAL_SETTINGS},
     playback, ui, wbi,
 };
@@ -133,6 +134,46 @@ impl BilibiliPlugin {
             "set_danmaku_opacity" => {
                 if let Some(v) = value.and_then(|s| s.parse::<f64>().ok()) {
                     self.prefs.danmaku_opacity = (v.round() as i32).clamp(20, 100) as u8;
+                    self.persist_prefs(host);
+                    cmds.extend(self.push_danmaku_window(state, host));
+                    cmds.extend(self.sync_ui(state));
+                    cmds.extend(self.settings_refresh(state));
+                }
+            }
+            "set_danmaku_area" => {
+                if let Some(area) = value
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .filter(|area| matches!(area, 25 | 50 | 75 | 100))
+                {
+                    self.prefs.danmaku_area = area;
+                    self.persist_prefs(host);
+                    cmds.extend(self.push_danmaku_window(state, host));
+                    cmds.extend(self.sync_ui(state));
+                    cmds.extend(self.settings_refresh(state));
+                }
+            }
+            "cycle_danmaku_area" => {
+                self.prefs.danmaku_area = danmaku_settings::next_area(self.prefs.danmaku_area);
+                self.persist_prefs(host);
+                cmds.extend(self.push_danmaku_window(state, host));
+                cmds.extend(self.sync_ui(state));
+                cmds.extend(self.settings_refresh(state));
+            }
+            "set_danmaku_density" => {
+                if let Some(value) = value.and_then(|s| s.parse::<f64>().ok()) {
+                    self.prefs.danmaku_density = crate::danmaku_settings::normalize_density(
+                        value.round().clamp(0.0, 100.0) as u8,
+                    );
+                    self.persist_prefs(host);
+                    cmds.extend(self.push_danmaku_window(state, host));
+                    cmds.extend(self.sync_ui(state));
+                    cmds.extend(self.settings_refresh(state));
+                }
+            }
+            "set_danmaku_speed" => {
+                if let Some(value) = value.and_then(|s| s.parse::<f64>().ok()) {
+                    self.prefs.danmaku_speed =
+                        danmaku_settings::normalize_speed(value.round().clamp(0.0, 255.0) as u8);
                     self.persist_prefs(host);
                     cmds.extend(self.push_danmaku_window(state, host));
                     cmds.extend(self.sync_ui(state));

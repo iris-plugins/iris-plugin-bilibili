@@ -15,6 +15,7 @@
 use crate::{
     WindowState,
     auth::{PendingQr, Preferences, StoredSession},
+    danmaku_settings,
     library::{MODAL_LOGIN, MODAL_SETTINGS, NowPlaying},
     playback::qn_label,
 };
@@ -124,6 +125,39 @@ fn danmaku_widgets(prefs: &Preferences) -> Vec<Widget> {
             step: 5.0,
             unit: Some("%".into()),
             action_id: "set_danmaku_opacity".into(),
+        },
+        Widget::Select {
+            id: "danmaku_area".into(),
+            label: Some("弹幕显示区域".into()),
+            selected: danmaku_settings::normalize_area(prefs.danmaku_area).to_string(),
+            options: vec![
+                opt("25", "上方 1/4"),
+                opt("50", "上方 1/2"),
+                opt("75", "上方 3/4"),
+                opt("100", "全屏"),
+            ],
+            action_id: Some("set_danmaku_area".into()),
+            visible_when: None,
+        },
+        Widget::Slider {
+            id: "danmaku_density".into(),
+            label: "弹幕密度".into(),
+            value: f64::from(danmaku_settings::normalize_density(prefs.danmaku_density)),
+            min: 10.0,
+            max: 100.0,
+            step: 10.0,
+            unit: Some("%".into()),
+            action_id: "set_danmaku_density".into(),
+        },
+        Widget::Slider {
+            id: "danmaku_speed".into(),
+            label: "滚动弹幕速度".into(),
+            value: f64::from(danmaku_settings::normalize_speed(prefs.danmaku_speed)),
+            min: 50.0,
+            max: 150.0,
+            step: 10.0,
+            unit: Some("%".into()),
+            action_id: "set_danmaku_speed".into(),
         },
     ]
 }
@@ -239,7 +273,7 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
         },
         120,
     );
-    let mut badges = Vec::with_capacity(2);
+    let mut badges = Vec::with_capacity(3);
     if np.is_live {
         badges.push(
             StatusBadgeBuilder::new("bili_np", "直播")
@@ -276,6 +310,19 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
             .tooltip("点击开关哔哩哔哩弹幕")
             .accent(prefs.danmaku_enabled)
             .action("toggle_danmaku")
+            .build(),
+    );
+    let area = danmaku_settings::normalize_area(prefs.danmaku_area);
+    let area_label = danmaku_settings::area_short_label(area);
+    let area_description = if area == 100 {
+        "当前全屏".to_owned()
+    } else {
+        format!("当前上方 {area_label}")
+    };
+    badges.push(
+        StatusBadgeBuilder::new("bili_dm_area", area_label)
+            .tooltip(format!("点击切换弹幕显示区域（{area_description}）"))
+            .action("cycle_danmaku_area")
             .build(),
     );
     badges

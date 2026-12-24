@@ -92,6 +92,12 @@ pub struct Preferences {
     pub danmaku_enabled: bool,
     #[serde(default = "default_opacity")]
     pub danmaku_opacity: u8,
+    #[serde(default = "default_danmaku_area")]
+    pub danmaku_area: u8,
+    #[serde(default = "default_danmaku_density")]
+    pub danmaku_density: u8,
+    #[serde(default = "default_danmaku_speed")]
+    pub danmaku_speed: u8,
     #[serde(default = "default_qn")]
     pub preferred_qn: u32,
     #[serde(default = "default_codec")]
@@ -106,6 +112,15 @@ fn default_true() -> bool {
 fn default_opacity() -> u8 {
     85
 }
+fn default_danmaku_area() -> u8 {
+    25
+}
+fn default_danmaku_density() -> u8 {
+    100
+}
+fn default_danmaku_speed() -> u8 {
+    100
+}
 fn default_qn() -> u32 {
     120
 }
@@ -118,6 +133,9 @@ impl Default for Preferences {
         Self {
             danmaku_enabled: true,
             danmaku_opacity: 85,
+            danmaku_area: default_danmaku_area(),
+            danmaku_density: default_danmaku_density(),
+            danmaku_speed: default_danmaku_speed(),
             preferred_qn: 120,
             preferred_codec: "hevc".into(),
             history: Vec::new(),

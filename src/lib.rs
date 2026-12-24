@@ -6,6 +6,8 @@ mod actions;
 pub mod auth;
 pub mod catalog;
 pub mod danmaku;
+mod danmaku_layout;
+mod danmaku_settings;
 mod enhance;
 mod flows;
 mod library;
