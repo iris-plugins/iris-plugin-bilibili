@@ -237,4 +237,20 @@ fn danmaku_settings_actions_update_persisted_preferences() {
     assert_eq!(plugin.prefs.danmaku_area, 75);
     assert_eq!(plugin.prefs.danmaku_density, 30);
     assert_eq!(plugin.prefs.danmaku_speed, 60);
+
+    let persisted: Preferences = host
+        .tasks
+        .iter()
+        .rev()
+        .find_map(|(_, task)| match task {
+            Task::StateWrite {
+                key,
+                value: Some(raw),
+            } if key == "prefs" => serde_json::from_str(raw).ok(),
+            _ => None,
+        })
+        .expect("danmaku settings are written to plugin state");
+    assert_eq!(persisted.danmaku_area, 75);
+    assert_eq!(persisted.danmaku_density, 30);
+    assert_eq!(persisted.danmaku_speed, 60);
 }
