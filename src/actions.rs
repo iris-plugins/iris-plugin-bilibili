@@ -161,9 +161,8 @@ impl BilibiliPlugin {
             }
             "set_danmaku_density" => {
                 if let Some(value) = value.and_then(|s| s.parse::<f64>().ok()) {
-                    self.prefs.danmaku_density = crate::danmaku_settings::normalize_density(
-                        value.round().clamp(0.0, 100.0) as u8,
-                    );
+                    self.prefs.danmaku_density =
+                        danmaku_settings::normalize_density(value.round().clamp(0.0, 100.0) as u8);
                     self.persist_prefs(host);
                     cmds.extend(self.push_danmaku_window(state, host));
                     cmds.extend(self.sync_ui(state));

@@ -4,6 +4,7 @@ use serde_json::json;
 use std::collections::VecDeque;
 
 mod account_lifecycle;
+mod danmaku_layout;
 mod danmaku_settings;
 mod regressions;
 mod ui_redesign;

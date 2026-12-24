@@ -1,4 +1,5 @@
 const AREA_OPTIONS: [u8; 4] = [25, 50, 75, 100];
+const AREA_LABELS: [&str; 4] = ["1/4", "1/2", "3/4", "全屏"];
 const MIN_DENSITY: u8 = 10;
 const MAX_DENSITY: u8 = 100;
 const MIN_SPEED: u8 = 50;
@@ -24,13 +25,12 @@ pub(crate) fn next_area(area: u8) -> u8 {
 }
 
 pub(crate) fn area_short_label(area: u8) -> &'static str {
-    match normalize_area(area) {
-        25 => "1/4",
-        50 => "1/2",
-        75 => "3/4",
-        100 => "全屏",
-        _ => unreachable!(),
-    }
+    let area = normalize_area(area);
+    let index = AREA_OPTIONS
+        .iter()
+        .position(|candidate| *candidate == area)
+        .unwrap_or(0);
+    AREA_LABELS[index]
 }
 
 pub(crate) fn normalize_density(density: u8) -> u8 {
@@ -55,12 +55,27 @@ pub(crate) fn sample_limit(candidate_count: usize, density: u8) -> usize {
         .min(candidate_count)
 }
 
+#[cfg(test)]
 pub(crate) fn position_y(id: &str, area: u8) -> f32 {
+    lane_y(preferred_lane(id, area), area)
+}
+
+pub(crate) fn lane_count(area: u8) -> usize {
     let height = f32::from(normalize_area(area)) / 100.0;
     let usable_height = (height - VERTICAL_PADDING * 2.0).max(0.0);
-    let row_count = ((usable_height / MIN_ROW_SPACING).floor() as usize).max(1);
+    ((usable_height / MIN_ROW_SPACING).floor() as usize).max(1)
+}
+
+pub(crate) fn preferred_lane(id: &str, area: u8) -> usize {
+    (stable_hash(id) % lane_count(area) as u64) as usize
+}
+
+pub(crate) fn lane_y(lane: usize, area: u8) -> f32 {
+    let height = f32::from(normalize_area(area)) / 100.0;
+    let usable_height = (height - VERTICAL_PADDING * 2.0).max(0.0);
+    let row_count = lane_count(area);
     let row_height = usable_height / row_count as f32;
-    let row = (stable_hash(id) % row_count as u64) as f32;
+    let row = lane.min(row_count - 1) as f32;
     (VERTICAL_PADDING + (row + 0.5) * row_height).min((height - VERTICAL_PADDING).max(0.0))
 }
 

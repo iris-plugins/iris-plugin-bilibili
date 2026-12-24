@@ -2,7 +2,7 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-For Iris v0.0.43 and later, including v0.0.59, use release 0.2.7 (API `0.0.3`). If already installed from GitHub, check for updates in Settings → Plugins to keep your existing data.
+For Iris v0.0.43 and later, including v0.0.59, use release 0.2.8 (API `0.0.3`). If already installed from GitHub, check for updates in Settings → Plugins to keep your existing data.
 
 A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.43` or later, Plugin API `0.0.3`), built on the public `iris-plugin-sdk` with zero changes to Iris core.
 
@@ -10,7 +10,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 
 - **Browse**: Select **哔哩哔哩** under `Browse → Locations` to switch across seven tabs: `Recommend / Popular / Bangumi / Live / Following / Favorites / History`, with search at the top. Use command **哔哩哔哩：输入 BV / av / ep / 直播间号播放…** (suggested shortcut `u`) to jump directly by ID. Tabs requiring sign-in display an inline login prompt when signed out.
 - **Playlist**: Multi-part (`分P`) videos and bangumi episodes appear in Iris's `Playlist` page under `Up Next`; plugin action buttons (**Danmaku On/Off**, **Reload Danmaku**) appear under the title and in the context menu.
-- **Settings Panel**: Focused purely on account and preferences (account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle, opacity, display area (top quarter, half, three quarters, or full screen), density, scroll speed (50%–150%), and local watch history), reachable via the gear icon in the `Browse` header.
+- **Settings Panel**: Focused purely on account and preferences (account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle, opacity, display area (top quarter, half, three quarters, or full screen), density, scroll speed (50%–150%), and local watch history), reachable via the gear icon in the `Browse` header. Danmaku avoids occupied rows and skips excess cues when all rows are busy. Density is a sampling cap.
 - **Fast Startup & Resume**:
   - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season metadata for quick part switching.
   - Persists local watch progress automatically, merges cloud history when signed in, and reports playback heartbeat progress.

@@ -156,7 +156,7 @@ impl BilibiliPlugin {
 
     pub(super) fn push_danmaku_window(
         &self,
-        state: &WindowState,
+        state: &mut WindowState,
         host: &mut impl Host,
     ) -> Vec<HostCommand> {
         if !self.prefs.danmaku_enabled {
@@ -168,13 +168,29 @@ impl BilibiliPlugin {
         if state.danmaku.is_empty() {
             return Vec::new();
         }
-        let cues = danmaku::cues_for_window_with_settings(
+        if state.danmaku_schedule.as_ref().is_none_or(|schedule| {
+            !schedule.matches(
+                &state.danmaku,
+                self.prefs.danmaku_area,
+                self.prefs.danmaku_density,
+                self.prefs.danmaku_speed,
+            )
+        }) {
+            state.danmaku_schedule = Some(crate::danmaku_layout::DanmakuSchedule::new(
+                &state.danmaku,
+                self.prefs.danmaku_area,
+                self.prefs.danmaku_density,
+                self.prefs.danmaku_speed,
+            ));
+        }
+        let Some(schedule) = state.danmaku_schedule.as_ref() else {
+            return Vec::new();
+        };
+        let cues = crate::danmaku_layout::cues_for_window_with_schedule(
             &state.danmaku,
+            schedule,
             win,
             self.prefs.danmaku_opacity,
-            self.prefs.danmaku_area,
-            self.prefs.danmaku_density,
-            self.prefs.danmaku_speed,
         );
         let Ok(bytes) = serde_json::to_vec(&cues) else {
             return Vec::new();

@@ -212,6 +212,7 @@ pub(crate) struct WindowState {
     pub last_resolved_cid: Option<(String, u64, u64)>,
     pub needs_wbi_player_v2: bool,
     pub danmaku: Vec<DanmakuItem>,
+    pub danmaku_schedule: Option<danmaku_layout::DanmakuSchedule>,
     pub now_playing: Option<library::NowPlaying>,
     pub resolved_np: Vec<library::NowPlaying>,
     pub settings_open: bool,
@@ -314,6 +315,7 @@ impl BilibiliPlugin {
                     if state.generation.media != generation.media {
                         state.active_cid = None;
                         state.danmaku.clear();
+                        state.danmaku_schedule = None;
                         state.overlay_window = None;
                     }
                     state.generation = generation;
@@ -761,6 +763,7 @@ impl BilibiliPlugin {
                 state.active_media = snapshot.media;
                 state.overlay_gen = state.generation;
                 state.danmaku.clear();
+                state.danmaku_schedule = None;
                 state.active_cid = None;
                 state.needs_wbi_player_v2 = false;
                 let mut cmds = Vec::new();
