@@ -25,7 +25,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
    - `Recommend`, `Popular` (including rankings), `Bangumi` (following & index), `Live`, `Following` (feed), `Favorites` (folder browsing & in-folder search), and `History` (cloud watch history).
 3. **Direct URL Resolution & Quality/Codec Selection (`url_resolver`)**:
    - Opens `bilibili.com/video/BV...`, `bangumi/play/ep...`, `live.bilibili.com/...`, `b23.tv/...` short links, or raw `BV / av / ep / room` IDs directly.
-   - Supports **DASH adaptive audio/video** (Dolby Vision / 8K / 4K / 1080P60, HEVC / AV1 / AVC preference, HTTPS CDN priority) and live HLS streams.
+   - Supports **DASH adaptive audio/video** (Dolby Vision / 8K / 4K / 1080P60, HEVC / AV1 / AVC preference, HTTPS CDN priority) and live FLV and HLS streams. Live playback prefers HTTPS and uses continuous FLV on comparable CDNs to reduce buffering from short segments. You can select HLS fMP4 or TS manually when the room offers them.
 4. **Danmaku, Subtitles & Chapters (`media_enhance` + `ui_overlay`)**:
    - Fetches and decompresses real-time XML danmaku overlays, converts CC/AI subtitles to WebVTT, and attaches chapter markers to the timeline.
 
@@ -34,7 +34,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 | Permission | Purpose |
 | --- | --- |
 | `read_state` | Observe active playback state and position for resume, heartbeat reporting, and danmaku sync. |
-| `media_source` | Provide the seven Bilibili tabs, search, folder expansion, and DASH/HLS resolution. |
+| `media_source` | Provide the seven Bilibili tabs, search, folder expansion, and DASH/FLV/HLS resolution. |
 | `url_resolver` | Handle `bilibili.com` and `b23.tv` URLs opened directly in Iris. |
 | `media_enhance` | Attach CC/AI WebVTT subtitles and chapter markers. |
 | `secrets` | Store Bilibili cookies/session credentials securely in the OS vault. |
