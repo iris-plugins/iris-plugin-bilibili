@@ -474,27 +474,29 @@ pub fn build_live_media(
             }
         }
     }
+    let priority = |url: &str| (!url.starts_with("https://"), cdn_priority(url));
     for urls in [&mut fmp4_urls, &mut ts_urls, &mut flv_urls] {
-        urls.sort_by_key(|u| cdn_priority(u));
+        urls.sort_by_key(|u| priority(u));
         urls.dedup();
     }
-    // A switch resolves the room again. Rank within each format before
-    // sorting for display so changes in one group cannot renumber the other.
+    // Keep line IDs local to each format across room re-resolutions.
+    // On comparable CDNs, continuous FLV avoids paying a round trip for
+    // every short live segment and playlist refresh.
     let mut candidates = Vec::new();
-    for (id, label, urls) in [("hls.fmp4", "fMP4", fmp4_urls), ("hls.ts", "TS", ts_urls)] {
-        for (i, url) in urls.into_iter().take(4).enumerate() {
+    for (id, label, urls, limit) in [
+        ("flv", "FLV", flv_urls, 2),
+        ("hls.fmp4", "HLS fMP4", fmp4_urls, 4),
+        ("hls.ts", "HLS TS", ts_urls, 4),
+    ] {
+        for (i, url) in urls.into_iter().take(limit).enumerate() {
             candidates.push((
                 format!("{id}.{i}"),
-                format!("HLS {label} · 线路 {}", i + 1),
+                format!("{label} · 线路 {}", i + 1),
                 url,
             ));
         }
     }
-    // Stable sort keeps short fMP4 segments ahead of TS on comparable CDNs.
-    candidates.sort_by_key(|(_, _, u)| cdn_priority(u));
-    for (i, u) in flv_urls.into_iter().take(2).enumerate() {
-        candidates.push((format!("flv.{i}"), format!("FLV · 线路 {}", i + 1), u));
-    }
+    candidates.sort_by_key(|(_, _, url)| priority(url));
     if candidates.is_empty() {
         return Err("未解析到直播播放地址".into());
     }

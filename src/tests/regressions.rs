@@ -1273,6 +1273,47 @@ fn history_preserves_business_cursor_favorites_uses_attr_bitmask_and_media_advan
 }
 
 #[test]
+fn live_prefers_continuous_flv_on_comparable_cdns_and_honors_hls_selection() {
+    let resolve = |host: &str, variant: Option<&str>| {
+        let format = |name: &str, base: &str, cdn: &str| json!({"format_name":name,"codec":[{"codec_name":"avc","base_url":base,"url_info":[{"host":cdn,"extra":"?signed=yes"}]}]});
+        let response = json!({"code":0,"data":{"live_status":1,"playurl_info":{"playurl":{"stream":[
+            {"protocol_name":"http_hls","format":[format("fmp4","/video.m3u8","https://hls.bilivideo.com")]},
+            {"protocol_name":"http_stream","format":[format("flv","/video.flv",host)]}
+        ]}}}});
+        let stream = playback::build_live_media(
+            &response,
+            6,
+            variant,
+            None,
+            "live",
+            &StoredSession::default(),
+        )
+        .unwrap()
+        .stream;
+        let StreamSource::DirectHttp { primary, .. } = stream.source else {
+            panic!("missing live source")
+        };
+        assert!(stream.is_live);
+        assert_eq!(stream.variants.len(), 2);
+        (stream.active_variant.unwrap(), primary.url)
+    };
+    let host = "https://stream.bilivideo.com";
+    let (id, url) = resolve(host, None);
+    assert_eq!(id, "flv.0");
+    assert_eq!(url, "https://stream.bilivideo.com/video.flv?signed=yes");
+    let (id, url) = resolve(host, Some("hls.fmp4.0"));
+    assert_eq!(id, "hls.fmp4.0");
+    assert_eq!(url, "https://hls.bilivideo.com/video.m3u8?signed=yes");
+    for lower_priority in [
+        "https://mirror.mcdn.bilivideo.com",
+        "http://stream.bilivideo.com",
+    ] {
+        assert_eq!(resolve(lower_priority, None).0, "hls.fmp4.0");
+        assert_eq!(resolve(lower_priority, Some("flv.0")).0, "flv.0");
+    }
+}
+
+#[test]
 fn live_keeps_ts_selectable_when_multiple_fmp4_mirrors_are_available() {
     let format = |name: &str| {
         let urls = (0..4)
