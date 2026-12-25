@@ -341,9 +341,34 @@ fn fit_image_box(width: f64, height: f64, max_w: u16, max_h: u16) -> (u16, u16) 
     (fit(w, max_w), fit(h, max_h))
 }
 
+/// Mirrors Iris v0.0.61 `url_resolver::policy::normalize_host` so no URL emitted into
+/// `TextAction::Link` or `InlineImage.url` can be rejected by host validation.
+fn valid_host(raw: &str) -> bool {
+    let raw = raw.trim_end_matches('.');
+    if raw.is_empty() || raw.len() > 253 {
+        return false;
+    }
+    if raw.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    match url::Host::parse(raw) {
+        Ok(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
+        Ok(url::Host::Domain(host)) => !host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        }),
+        Err(_) => false,
+    }
+}
+
 /// Strict `http://` / `https://` URL check matching the Iris host `validation/text.rs`
 /// and `url_resolver::normalize_url` contract (≤4096 bytes, single-line, no controls/bidi,
-/// valid host, no userinfo, non-zero port).
+/// valid host per `normalize_host`, no userinfo, non-zero port).
 pub(super) fn valid_http_url(raw: &str) -> bool {
     if raw.is_empty()
         || raw.len() > 4096
@@ -367,7 +392,7 @@ pub(super) fn valid_http_url(raw: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https")
         && parsed.username().is_empty()
         && parsed.password().is_none()
-        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.host_str().is_some_and(valid_host)
         && parsed.port_or_known_default().is_some_and(|p| p != 0)
 }
 

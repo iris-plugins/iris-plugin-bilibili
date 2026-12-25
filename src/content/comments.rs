@@ -197,9 +197,14 @@ pub(super) fn parse_reply(v: &Value) -> Option<Comment> {
 }
 
 fn parse_list(v: Option<&Value>) -> Vec<Comment> {
-    v.and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(parse_reply).collect())
-        .unwrap_or_default()
+    let Some(list) = v.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    list.iter()
+        .filter_map(parse_reply)
+        .filter(|c| seen.insert(c.rpid))
+        .collect()
 }
 
 /// Parses a `wbi/main` response (code must be 0).

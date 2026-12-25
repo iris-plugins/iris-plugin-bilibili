@@ -56,6 +56,10 @@ fn assert_host_text(s: &str, limit: usize) {
 
 fn assert_host_http_url(url: &str) {
     assert_host_single_line(url, 4096);
+    assert!(
+        !url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\'),
+        "disallowed byte in url: {url:?}"
+    );
     let (scheme, rest) = url
         .split_once("://")
         .unwrap_or_else(|| panic!("url missing scheme: {url:?}"));
@@ -65,7 +69,35 @@ fn assert_host_http_url(url: &str) {
     );
     let parsed = url::Url::parse(url).unwrap_or_else(|e| panic!("bad url {url:?}: {e}"));
     assert!(parsed.username().is_empty() && parsed.password().is_none());
-    assert!(parsed.host_str().is_some());
+    let host_raw = parsed
+        .host_str()
+        .unwrap_or_else(|| panic!("missing host: {url:?}"))
+        .trim_end_matches('.');
+    assert!(
+        !host_raw.is_empty() && host_raw.len() <= 253,
+        "invalid host len: {url:?}"
+    );
+    if host_raw.parse::<std::net::IpAddr>().is_err() {
+        match url::Host::parse(host_raw)
+            .unwrap_or_else(|e| panic!("host parse failed for {url:?}: {e}"))
+        {
+            url::Host::Ipv4(_) | url::Host::Ipv6(_) => {}
+            url::Host::Domain(domain) => {
+                for label in domain.split('.') {
+                    assert!(
+                        !label.is_empty()
+                            && label.len() <= 63
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+                        "host label rejected by normalize_host in {url:?}: {label:?}"
+                    );
+                }
+            }
+        }
+    }
     assert_ne!(parsed.port_or_known_default(), Some(0));
 }
 
@@ -791,6 +823,43 @@ fn parse_main_feed_handles_empty_section_and_top_upper_fallback() {
         page2.comments.is_empty(),
         "pinned must be deduped from comments"
     );
+
+    // Intra-page duplicate rpids must be deduplicated (keep first) in pinned, comments, and sub-replies.
+    let dup_main = json!({
+        "code": 0,
+        "data": {
+            "cursor": {"is_end": true, "pagination_reply": {}},
+            "top_replies": [
+                {"rpid": 10, "mid": 1, "member": {"uname": "first-pin"}, "content": {"message": "p1"}},
+                {"rpid": 10, "mid": 1, "member": {"uname": "dup-pin"}, "content": {"message": "p2"}}
+            ],
+            "replies": [
+                {"rpid": 20, "mid": 2, "member": {"uname": "first-c"}, "content": {"message": "c1"}},
+                {"rpid": 20, "mid": 2, "member": {"uname": "dup-c"}, "content": {"message": "c2"}},
+                {"rpid": 21, "mid": 3, "member": {"uname": "second-c"}, "content": {"message": "c3"}}
+            ]
+        }
+    });
+    let deduped = parse_main_feed(&dup_main).unwrap();
+    assert_eq!(deduped.pinned.len(), 1);
+    assert_eq!(deduped.pinned[0].author, "first-pin");
+    assert_eq!(deduped.comments.len(), 2);
+    assert_eq!(deduped.comments[0].author, "first-c");
+    assert_eq!(deduped.comments[1].rpid, 21);
+
+    let dup_sub = json!({
+        "code": 0,
+        "data": {
+            "page": {"num": 1, "size": 10, "count": 2},
+            "replies": [
+                {"rpid": 30, "root": 20, "parent": 20, "mid": 4, "member": {"uname": "sub-1"}, "content": {"message": "s1"}},
+                {"rpid": 30, "root": 20, "parent": 20, "mid": 4, "member": {"uname": "sub-dup"}, "content": {"message": "s2"}}
+            ]
+        }
+    });
+    let sub_deduped = parse_sub_replies(&dup_sub).unwrap();
+    assert_eq!(sub_deduped.replies.len(), 1);
+    assert_eq!(sub_deduped.replies[0].author, "sub-1");
 }
 
 #[test]
@@ -916,6 +985,26 @@ fn editor_widget_and_intro_widget_contracts() {
     assert_eq!(modal_max, None);
     assert!(!modal_exp);
 
+    // Out-of-range max_lines clamps to host's 1..=512 range.
+    let Widget::RichText {
+        max_lines: clamped_lo,
+        expandable: exp_lo,
+        ..
+    } = intro_widget(INTRO_WIDGET_ID, &VideoIntro::default(), Some(0))
+    else {
+        panic!();
+    };
+    assert_eq!(clamped_lo, Some(1));
+    assert!(exp_lo);
+    let Widget::RichText {
+        max_lines: clamped_hi,
+        ..
+    } = intro_widget(INTRO_WIDGET_ID, &VideoIntro::default(), Some(999))
+    else {
+        panic!();
+    };
+    assert_eq!(clamped_hi, Some(512));
+
     let Widget::TextArea {
         id,
         draft_key: dk,
@@ -964,7 +1053,10 @@ fn hostile_inputs_stay_within_host_richtext_and_row_limits() {
             height: if i == 0 { 0 } else { 1 },
         });
     }
-    let mut big_msg = String::new();
+    let overlong_label = "a".repeat(64);
+    let mut big_msg = format!(
+        "非法域名 https://foo_bar.com/x https://a..b.com/x https://-bad.com/x https://foo-.bar/x https://a+b.com/x https://./x https://{overlong_label}.com/x 合法IP https://1.2.3.4/ok\n"
+    );
     for i in 0..80 {
         big_msg.push_str(&format!(
             "空降 01:23 https://example.com/p{i} http://user:pass@bad.example/x @用户{i} \u{202E}\x07\r\n"
@@ -1039,6 +1131,29 @@ fn hostile_inputs_stay_within_host_richtext_and_row_limits() {
     assert_host_valid_row(&row);
     let msg_doc = comment_message_text(&hostile_comment);
     assert_host_valid_rich_text(&msg_doc);
+    // None of the normalize_host-invalid domains may become TextAction::Link, while valid IP may.
+    for span in msg_doc.spans() {
+        if let Some(TextAction::Link { url }) = &span.action {
+            for bad in [
+                "foo_bar.com",
+                "a..b.com",
+                "-bad.com",
+                "foo-.bar",
+                "a+b.com",
+                "https://./",
+                &overlong_label,
+            ] {
+                assert!(
+                    !url.contains(bad),
+                    "host-invalid url leaked into Link: {url}"
+                );
+            }
+        }
+    }
+    assert!(msg_doc.spans().any(|s| matches!(
+        &s.action,
+        Some(TextAction::Link { url }) if url == "https://1.2.3.4/ok"
+    )));
     assert!(
         msg_doc
             .spans()
@@ -1046,7 +1161,7 @@ fn hostile_inputs_stay_within_host_richtext_and_row_limits() {
         "timestamps must render as accent text without Seek"
     );
 
-    // Hostile VideoIntro with 40 images and huge text.
+    // Hostile VideoIntro with 40 images, normalize_host-invalid links, and huge text.
     let hostile_intro = VideoIntro {
         title: "标题\u{202E}".into(),
         owner: Some(IntroPerson {
@@ -1059,6 +1174,14 @@ fn hostile_inputs_stay_within_host_richtext_and_row_limits() {
             DescSegment::Link {
                 text: "bad".into(),
                 url: "file:///etc/passwd".into(),
+            },
+            DescSegment::Link {
+                text: "bad_underscore".into(),
+                url: "https://foo_bar.com/path".into(),
+            },
+            DescSegment::Link {
+                text: "bad_dash".into(),
+                url: "https://-bad.com/path".into(),
             },
         ],
         images: (0..40)

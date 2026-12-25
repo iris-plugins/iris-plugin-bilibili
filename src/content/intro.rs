@@ -975,11 +975,13 @@ pub fn intro_text(intro: &VideoIntro) -> TextContent {
 }
 
 /// The 简介 `RichText` widget (`expandable` when `max_lines` is set).
+/// `max_lines` is clamped to the host `1..=512` range so callers cannot trip validation.
 pub fn intro_widget(id: &str, intro: &VideoIntro, max_lines: Option<u16>) -> Widget {
+    let clamped = max_lines.map(|n| n.clamp(1, 512));
     Widget::RichText {
         id: id.to_owned(),
         content: intro_text(intro),
-        max_lines,
-        expandable: max_lines.is_some(),
+        max_lines: clamped,
+        expandable: clamped.is_some(),
     }
 }
