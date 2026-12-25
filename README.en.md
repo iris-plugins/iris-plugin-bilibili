@@ -2,7 +2,7 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-Release **0.4.0** (Plugin API `0.1.3`, sidebar 简介/评论 content panel) requires **Iris v0.0.61 or later**; on Iris v0.0.43–v0.0.60 keep using **0.3.0** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
+Release **0.4.0** (Plugin API `0.1.3`, sidebar 简介/评论 content panel) requires **Iris v0.0.61 or later**; on Iris v0.0.43–v0.0.60 keep using **[0.2.5](https://github.com/iris-plugins/iris-plugin-bilibili/releases/tag/v0.2.5)** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
 
 A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.61` or later, Plugin API `0.1.3`), built on the `iris-plugin-sdk` 0.4.0 sources vendored from the Iris `v0.0.61` tag (`vendor/`) with zero changes to Iris core.
 
@@ -22,7 +22,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
     - **Rich Intro (`简介`)**: Expandable `RichText` showing title, uploader/co-creators, stats, tags, `desc_v2` `@mentions` & links, Bangumi ratings/actors/staff, and Cheese release info/FAQ/brief images. Also reachable anytime from the right-click context menu or command palette via **哔哩哔哩：视频简介** (`intro`) in a dedicated modal.
     - **Paginated Comments & Sub-Replies (`评论` / `楼中楼`)**: **Hot / Latest** sort switching, cursor pagination (UGC/Bangumi `type=1`, Cheese `type=33` keyed by `ep_id`; anonymous reads omit `buvid3` while sending `CURRENT_FNVAL=4048` for full 20/page pagination, with a sign-in hint row at the end), pinned & uploader-liked badges, inline comment pictures, and thread **Expand / Load More / Collapse**.
     - **Likes & Multiline Comment / Reply Posting**: Signed-in users can like comments, target any comment or sub-reply, and post via the sidebar `TextArea` editor. *(Note: write success response parsing is coded defensively and verified structurally offline; live write verification requires an authenticated user account.)*
-- **Settings Panel**: Account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle & opacity, and local watch history — reachable via the gear icon in the `Browse` header (collapsed below comments during playback).
+- **Settings Panel**: Account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle, opacity, display area, density and scroll speed (50%–150%), and local watch history — reachable via the gear icon in the `Browse` header (collapsed below comments during playback).
 - **Fast Startup & Resume**:
   - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season/cheese metadata for instant episode and quality switching.
   - Persists local watch progress automatically, merges cloud history (across UGC, Bangumi, and Cheese) when signed in, and reports playback heartbeat progress.

@@ -130,6 +130,7 @@ impl WindowState {
         self.pending_subtitles.clear();
         self.active_cid = None;
         self.danmaku.clear();
+        self.danmaku_schedule = None;
         self.overlay_window = None;
         self.needs_wbi_player_v2 = false;
     }
@@ -178,6 +179,7 @@ impl WindowState {
         self.active_media = None;
         self.active_cid = None;
         self.danmaku.clear();
+        self.danmaku_schedule = None;
         self.overlay_window = None;
         self.needs_wbi_player_v2 = false;
     }

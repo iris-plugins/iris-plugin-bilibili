@@ -2,12 +2,9 @@
 //! `TimedCue` slicer, plus `/x/player/wbi/v2` BCC JSON -> WebVTT converter and
 //! `view_points` chapter extractor.
 
-use iris_plugin_sdk::api::{
-    Color,
-    v2::{
-        WireU64,
-        enhance::{Chapter, CueContent, CueLayout, OverlayWindow, TimedCue},
-    },
+use iris_plugin_sdk::api::v2::{
+    WireU64,
+    enhance::{Chapter, CueLayout, OverlayWindow, TimedCue},
 };
 use miniz_oxide::inflate::{decompress_to_vec_with_limit, decompress_to_vec_zlib_with_limit};
 use serde_json::Value;
@@ -78,7 +75,7 @@ pub struct SubtitleTrackMeta {
     pub url: String,
 }
 
-const SCROLL_MS: u64 = 8_000;
+pub(crate) const SCROLL_MS: u64 = 8_000;
 
 pub fn parse_danmaku_xml(xml: &str) -> Vec<DanmakuItem> {
     let Ok(doc) = roxmltree::Document::parse_with_options(
@@ -152,52 +149,25 @@ pub fn cues_for_window(
     window: &OverlayWindow,
     opacity_pct: u8,
 ) -> Vec<TimedCue> {
-    let start_bound = window.start_ms.0;
-    let end_bound = window.end_ms.0;
-    if end_bound <= start_bound {
-        return Vec::new();
-    }
-    let alpha = ((u32::from(opacity_pct.clamp(10, 100)) * 255) / 100) as u8;
-    // A single prefix cap can be exhausted by expired cues in the 30 s lookback.
-    // Sample whole, media-aligned scroll intervals so the same cue IDs survive
-    // window advances. A 150 s window spans at most 20 intervals, keeping even
-    // fully escaped 240-byte comments within the host's 1 MiB blob limit.
-    const PER_INTERVAL: usize = 64;
-    let first = items.partition_point(|d| d.start_ms / SCROLL_MS < start_bound / SCROLL_MS);
-    let last = items.partition_point(|d| d.start_ms / SCROLL_MS <= (end_bound - 1) / SCROLL_MS);
-    let mut out = Vec::with_capacity(128);
-    for group in
-        items[first..last].chunk_by(|a, b| a.start_ms / SCROLL_MS == b.start_ms / SCROLL_MS)
-    {
-        let count = group.len().min(PER_INTERVAL);
-        for i in 0..count {
-            let item = &group[i * group.len() / count];
-            if !(start_bound..end_bound).contains(&item.start_ms) {
-                continue;
-            }
-            let max_dur = end_bound.saturating_sub(item.start_ms);
-            let dur = item.duration_ms.min(max_dur);
-            if dur < 500 {
-                continue;
-            }
-            let color = Color::Hex(format!("#{:06X}{alpha:02X}", item.rgb));
-            out.push(TimedCue {
-                id: item.id.clone(),
-                start_ms: WireU64(item.start_ms),
-                duration_ms: WireU64(dur),
-                layout: item.layout.clone(),
-                content: CueContent::Text {
-                    opacity: None,
-                    bg: None,
-                    text: item.text.clone(),
-                    size: item.size,
-                    color,
-                    bold: false,
-                },
-            });
-        }
-    }
-    out
+    cues_for_window_with_settings(items, window, opacity_pct, 100, 100, 100)
+}
+
+pub(crate) fn cues_for_window_with_settings(
+    items: &[DanmakuItem],
+    window: &OverlayWindow,
+    opacity_pct: u8,
+    area_pct: u8,
+    density_pct: u8,
+    speed_pct: u8,
+) -> Vec<TimedCue> {
+    crate::danmaku_layout::cues_for_window(
+        items,
+        window,
+        opacity_pct,
+        area_pct,
+        density_pct,
+        speed_pct,
+    )
 }
 
 pub fn parse_player_v2_info(json: &Value) -> (Vec<Chapter>, Vec<SubtitleTrackMeta>) {

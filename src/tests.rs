@@ -8,6 +8,8 @@ mod cheese;
 mod collections_playback;
 mod content;
 mod content_wiring;
+mod danmaku_layout;
+mod danmaku_settings;
 mod directories;
 mod integration_e2e;
 mod regressions;

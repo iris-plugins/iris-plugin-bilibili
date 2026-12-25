@@ -8,6 +8,8 @@ pub mod catalog;
 pub mod cheese;
 pub mod content;
 pub mod danmaku;
+mod danmaku_layout;
+mod danmaku_settings;
 mod enhance;
 mod flows;
 mod library;
@@ -368,6 +370,7 @@ pub(crate) struct WindowState {
     pub last_resolved_cid: Option<(String, u64, u64)>,
     pub needs_wbi_player_v2: bool,
     pub danmaku: Vec<DanmakuItem>,
+    pub danmaku_schedule: Option<danmaku_layout::DanmakuSchedule>,
     pub now_playing: Option<library::NowPlaying>,
     pub resolved_np: Vec<library::NowPlaying>,
     pub settings_open: bool,
@@ -477,6 +480,7 @@ impl BilibiliPlugin {
                         if media_changed {
                             state.active_cid = None;
                             state.danmaku.clear();
+                            state.danmaku_schedule = None;
                             state.overlay_window = None;
                         }
                     } else if media_changed {
