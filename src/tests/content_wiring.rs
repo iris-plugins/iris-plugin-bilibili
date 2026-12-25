@@ -1612,3 +1612,304 @@ fn intro_command_opens_valid_modal_immediately_and_respects_cancel() {
         } if id == content::INTRO_WIDGET_ID
     )));
 }
+
+fn mock_row(key: &str, rev: u64) -> iris_plugin_sdk::api::content::CollectionRow {
+    iris_plugin_sdk::api::content::CollectionRow {
+        key: key.to_owned(),
+        revision: WireU64(rev),
+        widgets: vec![Widget::Label {
+            text: format!("row {key} r{rev}"),
+            muted: false,
+            mono: false,
+            color: None,
+            size: None,
+            bold: false,
+            visible_when: None,
+        }],
+    }
+}
+
+#[test]
+fn restore_subwindow_supports_before_after_and_scoped_local_diff_without_snapping() {
+    let mk_read = |req_id: u64,
+                   reason: CollectionReason,
+                   base: u64,
+                   before: bool,
+                   after: bool,
+                   anchor: Option<&str>| CollectionRead {
+        mount_id: Id(1),
+        request_id: Id(req_id),
+        id: content::COMMENTS_WIDGET_ID.into(),
+        data_key: "c1-123-3".into(),
+        base_revision: WireU64(base),
+        before,
+        after,
+        reason,
+        anchor: anchor.map(str::to_owned),
+        byte_budget: 262_144,
+    };
+
+    let rows_80: Vec<_> = (0..80).map(|i| mock_row(&format!("c-{i}"), 1)).collect();
+    let mut model = CommentModel {
+        is_end: true,
+        loaded: true,
+        mount_id: Some(Id(1)),
+        ..Default::default()
+    };
+
+    // 1. Restore around c-48 -> emits 32 rows [c-32..c-64], before=true, after=true.
+    let restore = model.build_restore_from_rows(
+        rows_80.clone(),
+        &mk_read(1, CollectionReason::Restore, 0, false, false, Some("c-48")),
+        Some("c-48"),
+    );
+    let HostCommand::CollectionBatch { batch: r_batch } = restore else {
+        panic!("expected Restore batch");
+    };
+    assert!(r_batch.before && r_batch.after);
+    assert_eq!(model.emitted_keys.len(), 32);
+    assert_eq!(model.emitted_keys.first().unwrap().0, "c-32");
+    assert_eq!(model.emitted_keys.last().unwrap().0, "c-63");
+
+    // 2. Before from c-32 -> prepends c-8..c-32 (24 rows, before=true), then c-0..c-8 (before=false).
+    let b1 = model.build_before_from_rows(
+        rows_80.clone(),
+        &mk_read(2, CollectionReason::Before, 1, true, true, Some("c-32")),
+    );
+    let HostCommand::CollectionBatch { batch: b1 } = b1 else {
+        panic!("expected Before batch 1");
+    };
+    assert!(b1.before && b1.after);
+    assert!(matches!(
+        b1.changes.as_slice(),
+        [CollectionChange::Insert { after: None, rows }]
+            if rows.len() == 24 && rows[0].key == "c-8" && rows[23].key == "c-31"
+    ));
+    assert_eq!(model.emitted_keys.first().unwrap().0, "c-8");
+
+    let b2 = model.build_before_from_rows(
+        rows_80.clone(),
+        &mk_read(3, CollectionReason::Before, 2, true, true, Some("c-8")),
+    );
+    let HostCommand::CollectionBatch { batch: b2 } = b2 else {
+        panic!("expected Before batch 2");
+    };
+    assert!(!b2.before && b2.after);
+    assert!(matches!(
+        b2.changes.as_slice(),
+        [CollectionChange::Insert { after: None, rows }]
+            if rows.len() == 8 && rows[0].key == "c-0" && rows[7].key == "c-7"
+    ));
+
+    // At index 0, Before returns empty batch with before=false.
+    let b3 = model.build_before_from_rows(
+        rows_80.clone(),
+        &mk_read(4, CollectionReason::Before, 3, false, true, Some("c-0")),
+    );
+    assert!(matches!(
+        b3,
+        HostCommand::CollectionBatch { batch } if batch.changes.is_empty() && !batch.before
+    ));
+
+    // 3. Cached After from c-63 serves remaining cached suffix c-64..c-80 synchronously!
+    let a1 = model
+        .try_build_cached_after_from_rows(
+            rows_80.clone(),
+            &mk_read(5, CollectionReason::After, 3, false, true, Some("c-63")),
+        )
+        .expect("cached After must serve c-64..c-80");
+    let HostCommand::CollectionBatch { batch: a1 } = a1 else {
+        panic!("expected After batch");
+    };
+    assert!(!a1.after); // reached end of cached rows and is_end=true
+    assert!(matches!(
+        a1.changes.as_slice(),
+        [CollectionChange::Insert { after: Some(k), rows }]
+            if k == "c-63" && rows.len() == 16 && rows[0].key == "c-64" && rows[15].key == "c-79"
+    ));
+
+    // 4. Local diff while mid-window [c-32..c-64] only touches changed rows inside the window
+    // and keeps before=true, after=true accurate!
+    model.build_restore_from_rows(
+        rows_80.clone(),
+        &mk_read(6, CollectionReason::Restore, 4, false, false, Some("c-48")),
+        Some("c-48"),
+    );
+    let mut mutated = rows_80.clone();
+    mutated[40] = mock_row("c-40", 2);
+    mutated.insert(41, mock_row("s-40-1", 1));
+    let diff = model.build_local_diff_from_rows(
+        mutated,
+        &mk_read(7, CollectionReason::Refresh, 5, true, true, None),
+    );
+    let HostCommand::CollectionBatch { batch: d_batch } = diff else {
+        panic!("expected local diff batch");
+    };
+    assert!(d_batch.before && d_batch.after);
+    assert_eq!(d_batch.changes.len(), 2);
+    assert!(matches!(
+        &d_batch.changes[0],
+        CollectionChange::Replace { row } if row.key == "c-40" && row.revision.0 == 2
+    ));
+    assert!(matches!(
+        &d_batch.changes[1],
+        CollectionChange::Insert { after: Some(k), rows }
+            if k == "c-40" && rows.len() == 1 && rows[0].key == "s-40-1"
+    ));
+    assert_eq!(model.emitted_keys.first().unwrap().0, "c-32");
+    assert_eq!(model.emitted_keys.last().unwrap().0, "c-63");
+
+    // 5. Overflow fallback during Refresh with anchor=None preserves mid-window anchor (no snap to 0)!
+    let mut huge_mut = rows_80;
+    for i in 0..70 {
+        huge_mut.insert(41 + i, mock_row(&format!("s-40-{i}"), 1));
+    }
+    let overflow = model.build_local_diff_from_rows(
+        huge_mut,
+        &mk_read(8, CollectionReason::Refresh, 6, true, true, None),
+    );
+    let HostCommand::CollectionBatch { batch: o_batch } = overflow else {
+        panic!("expected overflow restore batch");
+    };
+    assert!(
+        o_batch.before,
+        "overflow fallback must not snap back to row 0"
+    );
+    assert!(matches!(
+        o_batch.changes.as_slice(),
+        [CollectionChange::Reset { rows }] if rows[0].key != "c-0"
+    ));
+}
+
+#[test]
+fn duplicate_sub_reply_delivery_preserves_has_more_and_bumps_more_row_revision() {
+    let mut model = CommentModel::default();
+    let mk_read = CollectionRead {
+        mount_id: Id(1),
+        request_id: Id(1),
+        id: content::COMMENTS_WIDGET_ID.into(),
+        data_key: "c1-123-3".into(),
+        base_revision: WireU64(0),
+        before: false,
+        after: false,
+        reason: CollectionReason::Initial,
+        anchor: None,
+        byte_budget: 65_536,
+    };
+    model.apply_first_page(
+        &mk_read,
+        CommentPage {
+            comments: vec![sample_comment(20, "小甲", "主评", 5)],
+            is_end: true,
+            all_count: Some(1),
+            ..Default::default()
+        },
+        true,
+    );
+
+    // First page 1 delivery sets expanded=true, sub_has_more=true, bumps more_row_revision.
+    let sub_p1 = SubReplyPage {
+        root: None,
+        replies: vec![sample_comment(201, "A", "回复1", 0)],
+        page: 1,
+        size: 10,
+        count: 5,
+    };
+    assert!(model.apply_sub_page(20, sub_p1.clone(), 1));
+    assert!(model.threads[0].sub_has_more);
+    let more_rev_1 = model.threads[0].more_row_revision;
+
+    // Duplicate delivery of page 1 (added == 0, fetched_page <= prev_page) MUST NOT clear sub_has_more!
+    assert!(model.apply_sub_page(20, sub_p1, 1));
+    assert!(
+        model.threads[0].sub_has_more,
+        "duplicate page-1 delivery must not wipe out 加载更多回复"
+    );
+    let more_rev_2 = model.threads[0].more_row_revision;
+    assert!(
+        more_rev_2 > more_rev_1,
+        "more_row_revision must strictly increase on updates"
+    );
+
+    // Adding a local sub-reply while sub_has_more=true also bumps more_row_revision,
+    // and flatten_rows attaches that revision to the more_replies_row.
+    assert!(model.apply_add_confirmed(
+        202,
+        "我".into(),
+        42,
+        "新楼中楼".into(),
+        Some(&ReplyTarget {
+            root: 20,
+            parent: 20,
+            name: "小甲".into(),
+        }),
+    ));
+    let more_rev_3 = model.threads[0].more_row_revision;
+    assert!(more_rev_3 > more_rev_2);
+    let flat = model.flatten_rows(true);
+    assert_eq!(flat.last().unwrap().revision.0, more_rev_3);
+}
+
+#[test]
+fn uncached_pgc_intro_backfills_comment_subject_from_season_response() {
+    let mut plugin = BilibiliPlugin::default();
+    seed_wbi(&mut plugin);
+    let mut host = HandleTrackHost::default();
+    let g = Generation::default();
+
+    // Open PGC episode ep:754321 with no cached season and aid=0.
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::MediaOpened {
+                    generation: g,
+                    snapshot: PlaybackSnapshot {
+                        media: Some(Id(300)),
+                        uri: Some("iris-plugin://community.bilibili/bangumi/ep%3A754321".into()),
+                        title: Some("番剧第1话".into()),
+                        ..Default::default()
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert!(plugin.windows[&Id(1)].content.subject.is_none());
+    host.tasks.clear();
+
+    // Invoke `intro` -> triggers lazy IntroPgcSeason fetch.
+    plugin
+        .event(
+            win(HostEvent::Command {
+                id: "intro".into(),
+                snapshot: None,
+            }),
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let (season_op, task) = host.tasks.pop_front().expect("IntroPgcSeason fetch");
+    assert!(
+        matches!(task, Task::HttpStart { url, .. } if url.contains("/pgc/view/web/season?ep_id=754321"))
+    );
+
+    // Deliver season JSON with episodes[].aid -> backfills CommentSubject::pgc_episode(998877)!
+    let (_s, _) = host.deliver_response(&mut plugin, g, season_op, 200);
+    let (read_op, _) = host.tasks.pop_front().unwrap();
+    let cmds = host.deliver_read_eof(
+        &mut plugin,
+        g,
+        read_op,
+        r#"{"code":0,"result":{"season_id":43164,"title":"测试番剧","episodes":[{"id":754321,"aid":998877,"cid":602,"title":"1"}]}}"#.as_bytes(),
+    );
+    assert_eq!(
+        plugin.windows[&Id(1)].content.subject,
+        Some(CommentSubject::pgc_episode(998_877))
+    );
+    let panel = find_sidebar(&cmds).expect("sidebar updated with Collection");
+    assert_eq!(assert_host_valid_sidebar(panel), 1);
+    host.assert_zero_live_handles();
+}

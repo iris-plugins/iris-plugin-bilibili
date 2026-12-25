@@ -54,6 +54,7 @@ pub(crate) struct ThreadEntry {
     pub sub_page: u32,
     pub sub_total: u64,
     pub sub_has_more: bool,
+    pub more_row_revision: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -216,11 +217,29 @@ impl CommentModel {
         self.threads[thread_idx].sub_replies[sub_idx].1 = next;
     }
 
+    fn bump_more_row_revision(&mut self, thread_idx: usize) {
+        let root = self.threads[thread_idx].comment.rpid;
+        let next_page = self.threads[thread_idx].sub_page.saturating_add(1).max(1);
+        let key = RowKey::MoreReplies { root, next_page }.encode();
+        let next = if key.is_empty() {
+            self.threads[thread_idx]
+                .more_row_revision
+                .saturating_add(1)
+                .max(1)
+        } else {
+            self.next_revision_for_key(&key)
+        };
+        self.threads[thread_idx].more_row_revision = next;
+    }
+
     pub(crate) fn bump_all_revisions(&mut self) {
         for i in 0..self.threads.len() {
             self.bump_thread_revision(i);
             for j in 0..self.threads[i].sub_replies.len() {
                 self.bump_sub_revision(i, j);
+            }
+            if self.threads[i].sub_has_more {
+                self.bump_more_row_revision(i);
             }
         }
     }
@@ -251,11 +270,13 @@ impl CommentModel {
                     let remaining = thread
                         .sub_total
                         .saturating_sub(thread.sub_replies.len() as u64);
-                    rows.push(content::more_replies_row(
+                    let mut more = content::more_replies_row(
                         root,
                         thread.sub_page.saturating_add(1).max(1),
                         remaining,
-                    ));
+                    );
+                    more.revision = WireU64(thread.more_row_revision.max(1));
+                    rows.push(more);
                 }
             }
         }
@@ -281,6 +302,26 @@ impl CommentModel {
             out.push(row);
         }
         out
+    }
+
+    /// Fits the trailing suffix of `rows` (preserving contiguity with the anchor after it)
+    /// within host batch caps (`COLLECTION_BATCH_ROWS` and 512 widgets).
+    fn cap_batch_rows_tail(rows: Vec<CollectionRow>) -> Vec<CollectionRow> {
+        let mut chosen = Vec::with_capacity(rows.len().min(COLLECTION_BATCH_ROWS));
+        let mut widgets = 0usize;
+        for row in rows.into_iter().rev() {
+            if chosen.len() >= COLLECTION_BATCH_ROWS {
+                break;
+            }
+            let w = count_widgets(&row.widgets);
+            if widgets + w > MAX_BATCH_WIDGETS {
+                break;
+            }
+            widgets += w;
+            chosen.push(row);
+        }
+        chosen.reverse();
+        chosen
     }
 
     /// Applies page 1 (`Initial` / server `Refresh` / `Restore`) and returns the `CollectionBatch` command.
@@ -310,6 +351,7 @@ impl CommentModel {
                     sub_page: 0,
                     sub_total,
                     sub_has_more: false,
+                    more_row_revision: 1,
                 });
             }
         }
@@ -330,6 +372,7 @@ impl CommentModel {
                     sub_page: 0,
                     sub_total,
                     sub_has_more: false,
+                    more_row_revision: 1,
                 });
             }
         }
@@ -352,7 +395,9 @@ impl CommentModel {
 
         let can_write = authenticated && !self.input_disabled;
         let all_rows = self.flatten_rows(can_write);
+        let total = all_rows.len();
         let rows = Self::cap_batch_rows(all_rows);
+        let after = rows.len() < total || !self.is_end;
         let emitted: Vec<(String, WireU64)> =
             rows.iter().map(|r| (r.key.clone(), r.revision)).collect();
         let changes = if rows.is_empty() && request.base_revision.0 == 0 {
@@ -360,7 +405,7 @@ impl CommentModel {
         } else {
             vec![CollectionChange::Reset { rows }]
         };
-        let reply = sdk_ui::collection_batch(request, changes, false, !self.is_end);
+        let reply = sdk_ui::collection_batch(request, changes, false, after);
         if let HostCommand::CollectionBatch { batch } = &reply {
             self.revision = batch.revision;
             self.emitted_keys = emitted;
@@ -406,6 +451,7 @@ impl CommentModel {
                     sub_page: 0,
                     sub_total,
                     sub_has_more: false,
+                    more_row_revision: 1,
                 });
                 added_rows.push(row);
             }
@@ -450,6 +496,132 @@ impl CommentModel {
         reply
     }
 
+    /// Serves `CollectionReason::Before` from the cached prefix of `flatten_rows` immediately
+    /// preceding `request.anchor` (e.g. after a `Restore` sub-window or host front-eviction),
+    /// falling back to an empty batch with `before = false` once at index 0 or unanchored.
+    pub(crate) fn build_before_batch(
+        &mut self,
+        request: &CollectionRead,
+        authenticated: bool,
+    ) -> HostCommand {
+        let can_write = authenticated && !self.input_disabled;
+        let all_rows = self.flatten_rows(can_write);
+        self.build_before_from_rows(all_rows, request)
+    }
+
+    pub(crate) fn build_before_from_rows(
+        &mut self,
+        all_rows: Vec<CollectionRow>,
+        request: &CollectionRead,
+    ) -> HostCommand {
+        let anchor_key = request
+            .anchor
+            .as_deref()
+            .or_else(|| self.emitted_keys.first().map(|(k, _)| k.as_str()));
+        let anchor_idx = anchor_key
+            .filter(|k| !k.is_empty())
+            .and_then(|k| all_rows.iter().position(|r| r.key == k));
+        let Some(idx) = anchor_idx.filter(|&i| i > 0) else {
+            let reply = sdk_ui::collection_batch(request, Vec::new(), false, request.after);
+            if let HostCommand::CollectionBatch { batch } = &reply {
+                self.revision = batch.revision;
+            }
+            return reply;
+        };
+        const PAGE: usize = 24;
+        let start_cand = idx.saturating_sub(PAGE);
+        let slice = Self::cap_batch_rows_tail(all_rows[start_cand..idx].to_vec());
+        let new_start = idx.saturating_sub(slice.len());
+        let before = new_start > 0;
+        let prepended: Vec<(String, WireU64)> =
+            slice.iter().map(|r| (r.key.clone(), r.revision)).collect();
+        let changes = if slice.is_empty() {
+            Vec::new()
+        } else {
+            vec![CollectionChange::Insert {
+                after: None,
+                rows: slice,
+            }]
+        };
+        let reply = sdk_ui::collection_batch(request, changes, before, request.after);
+        if let HostCommand::CollectionBatch { batch } = &reply {
+            self.revision = batch.revision;
+            if !prepended.is_empty() {
+                let existing: BTreeSet<String> =
+                    self.emitted_keys.iter().map(|(k, _)| k.clone()).collect();
+                let mut next = Vec::with_capacity(prepended.len() + self.emitted_keys.len());
+                for item in prepended {
+                    if !existing.contains(&item.0) {
+                        next.push(item);
+                    }
+                }
+                next.append(&mut self.emitted_keys);
+                self.emitted_keys = next;
+            }
+        }
+        reply
+    }
+
+    /// Serves `CollectionReason::After` from cached rows following `request.anchor` (e.g. after
+    /// a `Restore` sub-window ended before `all_rows.len()`), returning `None` once the cached
+    /// tail is exhausted so the caller fetches the next remote page.
+    pub(crate) fn try_build_cached_after_batch(
+        &mut self,
+        request: &CollectionRead,
+        authenticated: bool,
+    ) -> Option<HostCommand> {
+        let can_write = authenticated && !self.input_disabled;
+        let all_rows = self.flatten_rows(can_write);
+        self.try_build_cached_after_from_rows(all_rows, request)
+    }
+
+    pub(crate) fn try_build_cached_after_from_rows(
+        &mut self,
+        all_rows: Vec<CollectionRow>,
+        request: &CollectionRead,
+    ) -> Option<HostCommand> {
+        let total = all_rows.len();
+        let anchor_key = request
+            .anchor
+            .as_deref()
+            .or_else(|| self.emitted_keys.last().map(|(k, _)| k.as_str()))
+            .filter(|k| !k.is_empty())?;
+        let idx = all_rows.iter().position(|r| r.key == anchor_key)?;
+        if idx + 1 >= total {
+            return None;
+        }
+        const PAGE: usize = 24;
+        let end_cand = (idx + 1 + PAGE).min(total);
+        let slice = Self::cap_batch_rows(all_rows[idx + 1..end_cand].to_vec());
+        if slice.is_empty() {
+            return None;
+        }
+        let new_end = idx + 1 + slice.len();
+        let after = new_end < total || !self.is_end;
+        let appended: Vec<(String, WireU64)> =
+            slice.iter().map(|r| (r.key.clone(), r.revision)).collect();
+        let reply = sdk_ui::collection_batch(
+            request,
+            vec![CollectionChange::Insert {
+                after: request.anchor.clone(),
+                rows: slice,
+            }],
+            request.before,
+            after,
+        );
+        if let HostCommand::CollectionBatch { batch } = &reply {
+            self.revision = batch.revision;
+            let existing: BTreeSet<String> =
+                self.emitted_keys.iter().map(|(k, _)| k.clone()).collect();
+            for item in appended {
+                if !existing.contains(&item.0) {
+                    self.emitted_keys.push(item);
+                }
+            }
+        }
+        Some(reply)
+    }
+
     /// Rebuilds a bounded window around `request.anchor` for `CollectionReason::Restore`.
     pub(crate) fn build_restore_batch(
         &mut self,
@@ -458,15 +630,24 @@ impl CommentModel {
     ) -> HostCommand {
         let can_write = authenticated && !self.input_disabled;
         let all_rows = self.flatten_rows(can_write);
+        let anchor = request.anchor.clone();
+        self.build_restore_from_rows(all_rows, request, anchor.as_deref())
+    }
+
+    pub(crate) fn build_restore_from_rows(
+        &mut self,
+        all_rows: Vec<CollectionRow>,
+        request: &CollectionRead,
+        anchor: Option<&str>,
+    ) -> HostCommand {
         let total = all_rows.len();
-        let anchor_idx = request
-            .anchor
-            .as_deref()
+        let anchor_idx = anchor
+            .filter(|k| !k.is_empty())
             .and_then(|k| all_rows.iter().position(|r| r.key == k))
             .unwrap_or(0);
         let page_cap = 32usize.min(COLLECTION_BATCH_ROWS);
         let start = anchor_idx.saturating_sub(page_cap / 2);
-        let slice = Self::cap_batch_rows(all_rows.into_iter().skip(start).collect());
+        let slice = Self::cap_batch_rows(all_rows.into_iter().skip(start).take(page_cap).collect());
         let end = start + slice.len();
         let emitted: Vec<(String, WireU64)> =
             slice.iter().map(|r| (r.key.clone(), r.revision)).collect();
@@ -487,17 +668,64 @@ impl CommentModel {
     }
 
     /// Answers a local-mutation `CollectionReason::Refresh` with incremental `Remove`/`Insert`/`Replace`
-    /// changes (mirroring `examples/plugins/shared/support.rs::Rows`), falling back to `Reset` if the
-    /// diff exceeds host batch caps.
+    /// changes strictly scoped to the currently emitted sub-window `[win_start..win_end]`,
+    /// preserving accurate `before`/`after` edges and an emitted anchor on overflow fallback.
     pub(crate) fn build_local_diff_batch(
         &mut self,
         request: &CollectionRead,
         authenticated: bool,
     ) -> HostCommand {
         let can_write = authenticated && !self.input_disabled;
-        let rows = self.flatten_rows(can_write);
-        let next_keys: Vec<(String, WireU64)> =
-            rows.iter().map(|r| (r.key.clone(), r.revision)).collect();
+        let all_rows = self.flatten_rows(can_write);
+        self.build_local_diff_from_rows(all_rows, request)
+    }
+
+    pub(crate) fn build_local_diff_from_rows(
+        &mut self,
+        all_rows: Vec<CollectionRow>,
+        request: &CollectionRead,
+    ) -> HostCommand {
+        let total = all_rows.len();
+        let first_emitted = self
+            .emitted_keys
+            .iter()
+            .filter(|(k, _)| !k.is_empty())
+            .find_map(|(k, _)| all_rows.iter().position(|r| r.key == *k));
+        let last_emitted = self
+            .emitted_keys
+            .iter()
+            .rev()
+            .filter(|(k, _)| !k.is_empty())
+            .find_map(|(k, _)| all_rows.iter().position(|r| r.key == *k));
+
+        let (win_start, win_end) = match (first_emitted, last_emitted) {
+            (Some(first_idx), Some(last_idx)) => {
+                let start = if !request.before { 0 } else { first_idx };
+                // Include any newly expanded sub-replies / more-row belonging to the last emitted thread.
+                let mut end = (last_idx + 1).min(total);
+                while end < total
+                    && matches!(
+                        RowKey::parse(&all_rows[end].key),
+                        Some(RowKey::SubReply { .. } | RowKey::MoreReplies { .. })
+                    )
+                {
+                    end += 1;
+                }
+                if end + 1 == total
+                    && matches!(RowKey::parse(&all_rows[end].key), Some(RowKey::GuestHint))
+                {
+                    end = total;
+                }
+                (start, end.max(start))
+            }
+            _ => (0, total),
+        };
+
+        let window_rows: Vec<CollectionRow> = all_rows[win_start..win_end].to_vec();
+        let next_keys: Vec<(String, WireU64)> = window_rows
+            .iter()
+            .map(|r| (r.key.clone(), r.revision))
+            .collect();
 
         let mut edits = Vec::new();
         let mut total_rows = 0usize;
@@ -523,7 +751,7 @@ impl CommentModel {
                     edits.push(CollectionChange::Insert { after, rows });
                 }
             };
-            for (index, row) in rows.into_iter().enumerate() {
+            for (index, row) in window_rows.into_iter().enumerate() {
                 match self.emitted_keys.iter().find(|(k, _)| *k == row.key) {
                     None => {
                         let w = count_widgets(&row.widgets);
@@ -569,10 +797,20 @@ impl CommentModel {
         }
 
         if overflow {
-            return self.build_restore_batch(request, authenticated);
+            // Preserve the current reading position instead of snapping back to row 0.
+            let preserved_anchor = request.anchor.clone().or_else(|| {
+                let mid = self.emitted_keys.len() / 2;
+                self.emitted_keys
+                    .get(mid)
+                    .or_else(|| self.emitted_keys.first())
+                    .map(|(k, _)| k.clone())
+            });
+            return self.build_restore_from_rows(all_rows, request, preserved_anchor.as_deref());
         }
 
-        let reply = sdk_ui::collection_batch(request, edits, request.before, !self.is_end);
+        let before = win_start > 0;
+        let after = win_end < total || !self.is_end;
+        let reply = sdk_ui::collection_batch(request, edits, before, after);
         if let HostCommand::CollectionBatch { batch } = &reply {
             self.revision = batch.revision;
             self.emitted_keys = next_keys;
@@ -586,6 +824,7 @@ impl CommentModel {
         let Some(thread_idx) = self.threads.iter().position(|t| t.comment.rpid == root) else {
             return false;
         };
+        let prev_page = self.threads[thread_idx].sub_page;
         let mut seen: BTreeSet<u64> = self.threads[thread_idx]
             .sub_replies
             .iter()
@@ -608,15 +847,28 @@ impl CommentModel {
                 added += 1;
             }
         }
-        let thread = &mut self.threads[thread_idx];
-        thread.expanded = true;
-        thread.sub_page = page.page.max(req_page);
-        thread.sub_total = page
-            .count
-            .max(thread.comment.reply_count)
-            .max(thread.sub_replies.len() as u64);
-        thread.sub_has_more = added > 0 && (thread.sub_replies.len() as u64) < thread.sub_total;
+        let fetched_page = page.page.max(req_page);
+        {
+            let thread = &mut self.threads[thread_idx];
+            thread.expanded = true;
+            thread.sub_total = page
+                .count
+                .max(thread.comment.reply_count)
+                .max(thread.sub_replies.len() as u64);
+            if fetched_page > prev_page {
+                thread.sub_page = fetched_page;
+                thread.sub_has_more =
+                    added > 0 && (thread.sub_replies.len() as u64) < thread.sub_total;
+            } else {
+                // Defensive against duplicate/stale page delivery: never wipe `sub_has_more`.
+                thread.sub_has_more =
+                    thread.sub_has_more && (thread.sub_replies.len() as u64) < thread.sub_total;
+            }
+        }
         self.bump_thread_revision(thread_idx);
+        if self.threads[thread_idx].sub_has_more {
+            self.bump_more_row_revision(thread_idx);
+        }
         self.local_dirty = true;
         true
     }
@@ -740,7 +992,11 @@ impl CommentModel {
                     .max(thread.sub_replies.len() as u64);
                 thread.sub_has_more =
                     thread.sub_has_more || (thread.sub_replies.len() as u64) < thread.sub_total;
+                let has_more = thread.sub_has_more;
                 self.bump_thread_revision(thread_idx);
+                if has_more {
+                    self.bump_more_row_revision(thread_idx);
+                }
             }
         } else if self.threads.iter().all(|t| t.comment.rpid != rpid) {
             let key = RowKey::Comment { rpid }.encode();
@@ -760,6 +1016,7 @@ impl CommentModel {
                     sub_page: 0,
                     sub_total: 0,
                     sub_has_more: false,
+                    more_row_revision: 1,
                 },
             );
         }
@@ -1263,13 +1520,15 @@ impl BilibiliPlugin {
             }];
         }
 
-        // `Before` always returns an empty batch per spec (echoing `request.after`).
+        // `Before` serves cached rows preceding `request.anchor` (e.g. after `Restore` or eviction),
+        // or returns an empty batch with `before = false` once at the start.
         if request.reason == CollectionReason::Before {
-            let reply = sdk_ui::collection_batch(&request, Vec::new(), false, request.after);
-            if let HostCommand::CollectionBatch { batch } = &reply {
-                state.content.comments.revision = batch.revision;
-            }
-            return vec![reply];
+            return vec![
+                state
+                    .content
+                    .comments
+                    .build_before_batch(&request, self.session.is_authenticated()),
+            ];
         }
 
         // Local-mutation Refresh: answer immediately with incremental Insert/Replace/Remove diff.
@@ -1299,15 +1558,23 @@ impl BilibiliPlugin {
             return vec![batch];
         }
 
-        // `After` when already at the end: confirm `after = false` without hitting the network.
-        if request.reason == CollectionReason::After
-            && (state.content.comments.is_end || state.content.comments.next_offset.is_none())
-        {
-            let reply = sdk_ui::collection_batch(&request, Vec::new(), request.before, false);
-            if let HostCommand::CollectionBatch { batch } = &reply {
-                state.content.comments.revision = batch.revision;
+        // `After`: serve any cached suffix rows first (e.g. after a `Restore` sub-window);
+        // otherwise confirm `after = false` when already at the end, or fetch the next page.
+        if request.reason == CollectionReason::After {
+            if let Some(batch) = state
+                .content
+                .comments
+                .try_build_cached_after_batch(&request, self.session.is_authenticated())
+            {
+                return vec![batch];
             }
-            return vec![reply];
+            if state.content.comments.is_end || state.content.comments.next_offset.is_none() {
+                let reply = sdk_ui::collection_batch(&request, Vec::new(), request.before, false);
+                if let HostCommand::CollectionBatch { batch } = &reply {
+                    state.content.comments.revision = batch.revision;
+                }
+                return vec![reply];
+            }
         }
 
         // The panel is visible (host only calls `CollectionRead` for visible native views):
@@ -1642,6 +1909,14 @@ impl BilibiliPlugin {
                                 },
                             ];
                         }
+                        if state.http_jobs.values().any(|j| {
+                            matches!(
+                                j.flow,
+                                HttpFlow::CommentSub { root, page: 1, .. } if root == rpid
+                            )
+                        }) {
+                            return reject("正在加载回复，请稍候");
+                        }
                         let url = content::sub_replies_url(&subject, rpid, 1);
                         let flow = HttpFlow::CommentSub {
                             invocation_id: action.invocation_id,
@@ -1672,6 +1947,18 @@ impl BilibiliPlugin {
                         }
                     }
                     (RowKey::MoreReplies { root, next_page }, actions::MORE) => {
+                        if state.http_jobs.values().any(|j| {
+                            matches!(
+                                j.flow,
+                                HttpFlow::CommentSub {
+                                    root: r,
+                                    page: p,
+                                    ..
+                                } if r == root && p == next_page
+                            )
+                        }) {
+                            return reject("正在加载更多回复，请稍候");
+                        }
                         let url = content::sub_replies_url(&subject, root, next_page);
                         let flow = HttpFlow::CommentSub {
                             invocation_id: action.invocation_id,
@@ -1809,6 +2096,15 @@ impl BilibiliPlugin {
                     return Vec::new();
                 }
                 state.content.intro_loading = false;
+                if state.content.subject.is_none()
+                    && let Some(ep) = ep_id
+                    && let Some(aid) = self.lookup_pgc_ep_aid(ep)
+                {
+                    state.content.subject = Some(CommentSubject::pgc_episode(aid));
+                    if let Some(src) = &mut state.content.intro_source {
+                        src.aid = aid;
+                    }
+                }
                 match content::intro_from_pgc_season(json, ep_id) {
                     Ok(intro) => {
                         state.content.intro = Some(intro);

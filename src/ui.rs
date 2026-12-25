@@ -110,7 +110,7 @@ pub(crate) fn build_sidebar(
     ));
 
     let comments_heading = match state.content.comments.all_count {
-        Some(n) => format!("评论 · {}", compact_count(n as usize)),
+        Some(n) => format!("评论 · {}", compact_count(n)),
         None => "评论".into(),
     };
     let sort_sec = SectionBuilder::new(comments_heading).button_group(vec![
@@ -458,7 +458,7 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
     let dm_text = if !prefs.danmaku_enabled {
         "弹幕 关".to_owned()
     } else if state.active_cid.is_some() && !state.danmaku.is_empty() {
-        format!("弹幕 {}", compact_count(state.danmaku.len()))
+        format!("弹幕 {}", compact_count(state.danmaku.len() as u64))
     } else {
         "弹幕 开".to_owned()
     };
@@ -824,7 +824,7 @@ fn opt(value: &str, label: &str) -> SelectOption {
 // Text helpers
 // ---------------------------------------------------------------------------
 
-fn compact_count(n: usize) -> String {
+fn compact_count(n: u64) -> String {
     if n >= 10_000 {
         format!("{:.1}万", n as f64 / 10_000.0)
     } else {
