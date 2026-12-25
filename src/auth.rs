@@ -229,9 +229,37 @@ impl StoredSession {
     /// Cookie header for anonymous-capable comment reads (`wbi/main`, `reply/reply`,
     /// `reply/count`): like [`Self::cookie_header`] but without `buvid3`, which caps guests
     /// at 3 replies. Always non-empty so the host cookie jar is never attached.
-    /// Stub: owned and implemented by the wiring worktree.
     pub fn comment_cookie_header(&self) -> String {
-        self.cookie_header()
+        let mut parts = vec!["CURRENT_FNVAL=4048".to_owned()];
+        if !self.sessdata.is_empty() {
+            parts.push(format!(
+                "SESSDATA={}",
+                Self::sanitize_header(&self.sessdata)
+            ));
+        }
+        if !self.bili_jct.is_empty() {
+            parts.push(format!(
+                "bili_jct={}",
+                Self::sanitize_header(&self.bili_jct)
+            ));
+        }
+        if !self.dede_user_id.is_empty() {
+            parts.push(format!(
+                "DedeUserID={}",
+                Self::sanitize_header(&self.dede_user_id)
+            ));
+        }
+        parts.join("; ")
+    }
+
+    pub fn comment_read_headers(&self) -> Vec<(String, String)> {
+        vec![
+            ("User-Agent".into(), USER_AGENT.into()),
+            ("Referer".into(), REFERER.into()),
+            ("Origin".into(), "https://www.bilibili.com".into()),
+            ("Accept".into(), "application/json, text/plain, */*".into()),
+            ("Cookie".into(), self.comment_cookie_header()),
+        ]
     }
 
     pub fn api_headers(&self) -> Vec<(String, String)> {

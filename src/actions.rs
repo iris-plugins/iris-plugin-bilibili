@@ -5,6 +5,7 @@ use crate::{
     BilibiliPlugin, HttpFlow, InspectDirectoryKind, WindowState,
     auth::StoredSession,
     cheese,
+    content::{self, CommentSort},
     library::{self, MODAL_LOGIN, MODAL_SETTINGS},
     playback,
     route::{FolderNode, FolderRoute},
@@ -94,6 +95,7 @@ impl BilibiliPlugin {
                 }
             }
             "logout" => {
+                cmds.extend(state.abort_content_jobs_for_account_change(host));
                 cmds.extend(self.reset_account(state, host));
                 state.submit_logout_secret(self.account_epoch, host);
                 cmds.extend(self.maybe_sync_sources());
@@ -199,6 +201,18 @@ impl BilibiliPlugin {
                         "首选视频编码已设为 {}",
                         c.to_uppercase()
                     )));
+                }
+            }
+            "intro" => cmds.extend(self.handle_intro_command(state, host)),
+            content::actions::SORT_HOT => {
+                cmds.extend(self.handle_sort_switch(state, CommentSort::Hot, host));
+            }
+            content::actions::SORT_NEW => {
+                cmds.extend(self.handle_sort_switch(state, CommentSort::Latest, host));
+            }
+            content::actions::CANCEL_REPLY => {
+                if state.content.reply_target.take().is_some() {
+                    cmds.extend(self.sync_ui(state));
                 }
             }
             "reload_danmaku" => {
@@ -557,6 +571,12 @@ impl BilibiliPlugin {
                 state.settings_open = false;
                 Ok(vec![HostCommand::CloseModal {
                     id: Some(MODAL_SETTINGS.into()),
+                }])
+            }
+            content::INTRO_MODAL_ID => {
+                state.content.intro_modal_open = false;
+                Ok(vec![HostCommand::CloseModal {
+                    id: Some(content::INTRO_MODAL_ID.into()),
                 }])
             }
             MODAL_LOGIN => {

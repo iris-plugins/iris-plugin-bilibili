@@ -107,6 +107,7 @@ impl BilibiliPlugin {
                         ));
                     }
                 }
+                cmds.extend(self.replay_pending_wbi_comment(state, host, now_secs));
                 cmds.extend(self.sync_ui(state));
                 if open_modal {
                     cmds.push(self.login_modal(state));

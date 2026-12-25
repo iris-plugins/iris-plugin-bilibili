@@ -243,14 +243,72 @@ pub(crate) enum HttpFlow {
         media: Id,
         sub: SubtitleTrackMeta,
     },
+    IntroDetail {
+        subject: Option<content::CommentSubject>,
+        bvid: String,
+    },
+    IntroPgcSeason {
+        subject: Option<content::CommentSubject>,
+        ep_id: Option<u64>,
+        season_id: Option<u64>,
+    },
+    IntroCheeseSeason {
+        subject: Option<content::CommentSubject>,
+        ep_id: Option<u64>,
+        season_id: Option<u64>,
+    },
+    CommentMain {
+        request: Box<iris_plugin_sdk::api::content::CollectionRead>,
+        subject: content::CommentSubject,
+        sort: content::CommentSort,
+        retried_wbi: bool,
+        used_mixin: Option<String>,
+        account_epoch: u64,
+    },
+    CommentSub {
+        invocation_id: Id,
+        subject: content::CommentSubject,
+        mount_id: Id,
+        root: u64,
+        page: u32,
+    },
+    CommentLike {
+        invocation_id: Id,
+        subject: content::CommentSubject,
+        mount_id: Id,
+        rpid: u64,
+        like: bool,
+        account_epoch: u64,
+    },
+    CommentAdd {
+        invocation_id: Id,
+        subject: content::CommentSubject,
+        mount_id: Option<Id>,
+        target: Option<content::ReplyTarget>,
+        message: String,
+        account_epoch: u64,
+    },
 }
 
 impl HttpFlow {
+    pub(crate) const fn is_content_flow(&self) -> bool {
+        matches!(
+            self,
+            Self::IntroDetail { .. }
+                | Self::IntroPgcSeason { .. }
+                | Self::IntroCheeseSeason { .. }
+                | Self::CommentMain { .. }
+                | Self::CommentSub { .. }
+                | Self::CommentLike { .. }
+                | Self::CommentAdd { .. }
+        )
+    }
+
     pub(crate) const fn is_media_enhancement(&self) -> bool {
         matches!(
             self,
             Self::DanmakuXml { .. } | Self::PlayerV2 { .. } | Self::SubtitleBcc { .. }
-        )
+        ) || self.is_content_flow()
     }
 }
 
@@ -313,6 +371,7 @@ pub(crate) struct WindowState {
     pub now_playing: Option<library::NowPlaying>,
     pub resolved_np: Vec<library::NowPlaying>,
     pub settings_open: bool,
+    pub content: flows::WindowContentState,
 }
 
 #[derive(Default)]
@@ -402,11 +461,15 @@ impl BilibiliPlugin {
                 }
                 let mut state = self.windows.remove(&window).unwrap_or_default();
                 let mut interrupted_browses = Vec::new();
+                let mut lifecycle_cmds = Vec::new();
                 if state.generation != generation {
                     let context_changed = state.generation.context != generation.context;
                     let media_changed = state.generation.media != generation.media;
                     let seek_changed = state.generation.seek != generation.seek;
                     if context_changed {
+                        // Resolve any in-flight content writes with `Unknown` before
+                        // `on_context_changed` drops the host-revoked `http_jobs`.
+                        lifecycle_cmds.extend(state.content_abort_on_context_change(media_changed));
                         // Host revoked both `scope.context_cancel` (`Http*`, `Secret*`, `State*`)
                         // and `scope.cancel` (`Artifact*`); drop stale tracking without `host.close`.
                         interrupted_browses =
@@ -417,9 +480,9 @@ impl BilibiliPlugin {
                             state.overlay_window = None;
                         }
                     } else if media_changed {
-                        // `Http*`, `Secret*`, and `State*` are context-scoped and survive `media`
-                        // advances; explicitly close only old-media enhancement HTTP jobs to release
-                        // `ControlHttp` slots immediately, and drop host-revoked `Artifact*` `sub_jobs`.
+                        // Cancel old-media content HTTP jobs and resolve any aborted writes first,
+                        // then release enhancement HTTP jobs and drop host-revoked `sub_jobs`.
+                        lifecycle_cmds.extend(state.clear_content_state(host));
                         state.on_media_changed_in_context(host);
                     } else if seek_changed {
                         // Current-media `Http*` jobs (including danmaku/subtitle downloads) and
@@ -428,7 +491,11 @@ impl BilibiliPlugin {
                     }
                     state.generation = generation;
                 }
-                let mut commands = self.flush_account_reset(&mut state, Some(&body), host);
+                if state.account_reset {
+                    lifecycle_cmds.extend(state.abort_content_jobs_for_account_change(host));
+                }
+                let mut commands = lifecycle_cmds;
+                commands.extend(self.flush_account_reset(&mut state, Some(&body), host));
                 let cancelled_request = match &*body {
                     HostEvent::RequestCancelled { request_id } => Some(*request_id),
                     _ => None,
@@ -882,6 +949,13 @@ impl BilibiliPlugin {
                 }
             }
             HttpFlow::ResolveCheesePlay { ep_id, .. } => cheese::cheese_referer_ep(*ep_id),
+            _ if let Some(ep) = flows::is_cheese_subject(flow) => {
+                if let Some(ep) = ep {
+                    cheese::cheese_referer_ep(ep)
+                } else {
+                    "https://www.bilibili.com/cheese/".into()
+                }
+            }
             _ if url.contains("/pugv/") => "https://www.bilibili.com/cheese/".into(),
             _ if url.contains("/web-space/") || url.contains("/x/space/") => {
                 "https://space.bilibili.com/".into()
@@ -889,7 +963,15 @@ impl BilibiliPlugin {
             _ if url.contains("/wbi/search/") => "https://search.bilibili.com/".into(),
             _ => auth::REFERER.into(),
         };
-        let mut headers = self.session.api_headers();
+        let is_comment_read = matches!(
+            flow,
+            HttpFlow::CommentMain { .. } | HttpFlow::CommentSub { .. }
+        ) || url.contains("/x/v2/reply/count");
+        let mut headers = if is_comment_read {
+            self.session.comment_read_headers()
+        } else {
+            self.session.api_headers()
+        };
         for (k, v) in &mut headers {
             if k.eq_ignore_ascii_case("referer") {
                 *v = referer;
@@ -1052,14 +1134,17 @@ impl BilibiliPlugin {
             )),
             HostEvent::MediaOpened { snapshot, .. } => {
                 self.save_watch_progress(state, host, now_secs, true);
+                let mut cmds = state.clear_content_state(host);
                 state.cancel_media_enhancements_same_gen(host);
                 state.active_media = snapshot.media;
                 state.overlay_gen = state.generation;
-                let mut cmds = Vec::new();
-                let resolved = snapshot
+                let cid_record = snapshot
                     .uri
                     .as_deref()
-                    .and_then(|uri| self.lookup_playing_cid(uri))
+                    .and_then(|uri| self.lookup_playing_record(uri));
+                let resolved = cid_record
+                    .as_ref()
+                    .map(|r| (r.bvid.clone(), r.aid, r.cid))
                     .or_else(|| {
                         snapshot
                             .uri
@@ -1078,6 +1163,14 @@ impl BilibiliPlugin {
                         });
                 state.adopt_now_playing(
                     resolved.as_ref().map(|(_, _, cid)| *cid),
+                    live,
+                    snapshot.title.as_deref(),
+                );
+                self.init_content_on_media_opened(
+                    state,
+                    snapshot.uri.as_deref(),
+                    cid_record.as_ref(),
+                    resolved.as_ref(),
                     live,
                     snapshot.title.as_deref(),
                 );
@@ -1183,12 +1276,21 @@ impl BilibiliPlugin {
             }
             HostEvent::MediaClosed { .. } => {
                 self.save_watch_progress(state, host, now_secs, true);
+                let had_content = state.content.subject.is_some()
+                    || state.content.intro_source.is_some()
+                    || state.content.intro.is_some();
+                let mut cmds = state.clear_content_state(host);
                 state.cancel_media_enhancements_same_gen(host);
-                if state.now_playing.take().is_some() {
-                    Ok(self.sync_ui(state))
-                } else {
-                    Ok(Vec::new())
+                if state.now_playing.take().is_some() || had_content {
+                    cmds.extend(self.sync_ui(state));
                 }
+                Ok(cmds)
+            }
+            HostEvent::CollectionRead { request } => {
+                Ok(self.handle_collection_read(state, request, host, now_secs))
+            }
+            HostEvent::ContentAction { action } => {
+                Ok(self.handle_content_action(state, action, host))
             }
             HostEvent::OverlayWindowChanged {
                 media,
@@ -1211,6 +1313,7 @@ impl BilibiliPlugin {
                 match id.as_str() {
                     library::MODAL_LOGIN => state.qr = None,
                     library::MODAL_SETTINGS => state.settings_open = false,
+                    content::INTRO_MODAL_ID => state.content.intro_modal_open = false,
                     _ => {}
                 }
                 Ok(Vec::new())

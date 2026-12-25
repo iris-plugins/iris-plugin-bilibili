@@ -1,7 +1,10 @@
 //! Async task completions, HTTP body buffering, WebVTT artifact staging, and danmaku windows.
 
 mod account;
+pub(crate) mod content;
 mod resolve;
+
+pub(crate) use content::{WindowContentState, is_cheese_subject};
 
 use crate::{
     ActiveHttp, BilibiliPlugin, HttpFlow, PendingWbiBrowse, WindowState, auth::WbiKeys, catalog,
@@ -242,7 +245,8 @@ impl BilibiliPlugin {
                 return Ok(Vec::new());
             }
             if completed::<StoreWrite>(result).is_ok_and(|w| w.stored) {
-                let mut cmds = self.commit_session(state, next_session, host);
+                let mut cmds = state.abort_content_jobs_for_account_change(host);
+                cmds.extend(self.commit_session(state, next_session, host));
                 let nav_pending_mid = self.session.dede_user_id.is_empty()
                     && self.ensure_nav_in_flight(state, host).is_ok();
                 if !nav_pending_mid {
@@ -411,6 +415,13 @@ impl BilibiliPlugin {
                             )
                         }),
                 );
+                if let Some(pending) = state.content.pending_wbi_read.take() {
+                    cmds.push(HostCommand::CollectionError {
+                        mount_id: pending.request.mount_id,
+                        request_id: pending.request.request_id,
+                        retryable: true,
+                    });
+                }
                 cmds
             }
             HttpFlow::Browse { reply, .. } => {
@@ -512,6 +523,7 @@ impl BilibiliPlugin {
                     format!("通行证请求失败：{}", error_message(code))
                 })]
             }
+            flow if flow.is_content_flow() => self.fail_content_http_flow(state, flow, code, None),
             _ => Vec::new(),
         }
     }
@@ -536,7 +548,15 @@ impl BilibiliPlugin {
                     return self.fail_http_flow(state, job.flow, ErrorCode::Unsupported, host);
                 }
             };
-            return self.finish_decoded_http(state, job.flow, job.headers, decoded, host, now_secs);
+            return self.finish_decoded_http(
+                state,
+                job.flow,
+                job.status,
+                job.headers,
+                decoded,
+                host,
+                now_secs,
+            );
         }
         let HttpFlow::ShortRedirect {
             request_id,
@@ -564,10 +584,12 @@ impl BilibiliPlugin {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_decoded_http(
         &mut self,
         state: &mut WindowState,
         flow: HttpFlow,
+        status: u16,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
         host: &mut impl Host,
@@ -592,9 +614,17 @@ impl BilibiliPlugin {
             }
             other => {
                 let Ok(json) = serde_json::from_slice::<Value>(&body) else {
+                    if other.is_content_flow() {
+                        return self.fail_content_http_flow(
+                            state,
+                            other,
+                            ErrorCode::InvalidArgument,
+                            Some(status),
+                        );
+                    }
                     return self.fail_http_flow(state, other, ErrorCode::InvalidArgument, host);
                 };
-                self.finish_json_flow(state, other, &json, &headers, host, now_secs)
+                self.finish_json_flow(state, other, status, &json, &headers, host, now_secs)
             }
         }
     }
@@ -650,10 +680,12 @@ impl BilibiliPlugin {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_json_flow(
         &mut self,
         state: &mut WindowState,
         flow: HttpFlow,
+        status: u16,
         json: &Value,
         headers: &[(String, String)],
         host: &mut impl Host,
@@ -918,6 +950,9 @@ impl BilibiliPlugin {
                 } else {
                     Vec::new()
                 }
+            }
+            flow if flow.is_content_flow() => {
+                self.finish_content_json_flow(state, flow, status, json, host, now_secs)
             }
             _ => Vec::new(),
         }
