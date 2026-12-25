@@ -74,6 +74,9 @@ pub mod actions {
     pub const COLLAPSE: &str = "comment_collapse";
     /// "More replies" row button: load the next `reply/reply` page.
     pub const MORE: &str = "comment_more";
+    pub const COMMENTS: &str = "sidebar_comments";
+    pub const INTRO: &str = "sidebar_intro";
+    pub const SETTINGS: &str = "sidebar_settings";
     /// Section button: switch to 热门.
     pub const SORT_HOT: &str = "comment_sort_hot";
     /// Section button: switch to 最新.

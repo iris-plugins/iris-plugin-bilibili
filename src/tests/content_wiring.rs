@@ -470,7 +470,7 @@ fn sidebar_snapshot_passes_strict_host_content_validation_rules() {
         ["账号", "播放", "弹幕", "本机观看记录", ""]
     );
 
-    // 2. Active UGC media, guest: 1 collection at (2, 0), no TextArea, 4 collapsible settings.
+    // 2. Active UGC media, guest: 1 collection at (2, 0), no TextArea, no inline settings.
     let ugc_cmds = open_ugc_media(
         &mut plugin,
         &mut host,
@@ -490,10 +490,13 @@ fn sidebar_snapshot_passes_strict_host_content_validation_rules() {
         } if id == content::COMMENTS_WIDGET_ID
     ));
     assert!(!guest_panel.sections[2].collapsible && !guest_panel.sections[2].collapsed);
+    assert_eq!(guest_panel.sections.len(), 4);
     assert!(
-        guest_panel.sections[4..8]
+        !guest_panel
+            .sections
             .iter()
-            .all(|s| s.collapsible && s.collapsed)
+            .flat_map(|s| &s.widgets)
+            .any(|w| matches!(w, Widget::RichText { .. } | Widget::Slider { .. }))
     );
     assert!(
         !guest_panel
@@ -600,6 +603,118 @@ fn sidebar_snapshot_passes_strict_host_content_validation_rules() {
         .unwrap();
     let live_panel = find_sidebar(&live_cmds).expect("live sidebar");
     assert_eq!(assert_host_valid_sidebar(live_panel), 0);
+}
+
+#[test]
+fn sidebar_pages_isolate_scroll_and_retire_only_the_old_comment_read() {
+    let mut plugin = BilibiliPlugin::default();
+    let mut host = HandleTrackHost::default();
+    seed_wbi(&mut plugin);
+    plugin.session.sessdata = "tok".into();
+    plugin.session.bili_jct = "csrf".into();
+    open_ugc_media(
+        &mut plugin,
+        &mut host,
+        Generation::default(),
+        "BV1uv411q7Mv",
+        555,
+        666,
+    );
+    let state = plugin.windows.get_mut(&Id(1)).unwrap();
+    state.content.sort = CommentSort::Latest;
+    state.content.reply_target = Some(ReplyTarget {
+        root: 1,
+        parent: 2,
+        name: "Alice".into(),
+    });
+    let subject = state.content.subject.unwrap();
+    let draft = effective_draft_key(state, &subject);
+    let read = || {
+        win(HostEvent::CollectionRead {
+            request: CollectionRead {
+                mount_id: Id(99),
+                request_id: Id(8),
+                id: content::COMMENTS_WIDGET_ID.into(),
+                data_key: effective_data_key(&subject, CommentSort::Latest),
+                base_revision: WireU64(0),
+                before: false,
+                after: false,
+                reason: CollectionReason::Initial,
+                anchor: None,
+                byte_budget: 65_536,
+            },
+        })
+    };
+    plugin.event(read(), &mut host, NOW).unwrap();
+    let op = host
+        .tasks
+        .iter()
+        .find_map(|(op, t)| match t {
+            Task::HttpStart { url, .. } if url.contains("/reply/wbi/main") => Some(*op),
+            _ => None,
+        })
+        .unwrap();
+    let switch = |id: &str| {
+        win(HostEvent::Action {
+            id: id.into(),
+            value: None,
+            snapshot: None,
+        })
+    };
+    for id in [actions::SETTINGS, actions::INTRO, actions::COMMENTS] {
+        let out = plugin.event(switch(id), &mut host, NOW).unwrap();
+        let panel = find_sidebar(&out).unwrap();
+        let lists = assert_host_valid_sidebar(panel);
+        let Widget::ButtonGroup { buttons } = &panel.sections[0].widgets[0] else {
+            panic!("missing navigation")
+        };
+        assert_eq!(
+            buttons
+                .iter()
+                .filter(|b| b.accent)
+                .map(|b| b.action_id.as_str())
+                .collect::<Vec<_>>(),
+            [id]
+        );
+        let mut widgets = panel.sections.iter().flat_map(|s| &s.widgets);
+        match id {
+            actions::SETTINGS => {
+                assert_eq!(lists, 0);
+                assert!(host.closed.contains(&op));
+                assert!(out.iter().any(|c| matches!(
+                    c,
+                    HostCommand::CollectionError {
+                        mount_id: Id(99),
+                        request_id: Id(8),
+                        ..
+                    }
+                )));
+                assert!(widgets.any(|w| matches!(w,Widget::Slider{id,..} if id=="danmaku_speed")));
+                assert!(matches!(
+                    plugin.event(read(), &mut host, NOW).unwrap().as_slice(),
+                    [HostCommand::CollectionError { .. }]
+                ));
+            }
+            actions::INTRO => {
+                assert_eq!(lists, 0);
+                assert!(widgets.any(|w| matches!(
+                    w,
+                    Widget::RichText {
+                        expandable: true,
+                        ..
+                    }
+                )));
+            }
+            _ => {
+                assert_eq!(lists, 1);
+                assert!(
+                    widgets
+                        .any(|w| matches!(w,Widget::TextArea{draft_key,..} if draft_key==&draft))
+                );
+                assert_eq!(plugin.windows[&Id(1)].content.sort, CommentSort::Latest);
+            }
+        }
+    }
 }
 
 #[test]
@@ -2186,11 +2301,11 @@ fn e2e_ugc_full_pipeline_real_fixtures_intro_paging_expand_like_reply_modal_and_
         Task::HttpStart { url, .. } if url == "https://api.bilibili.com/x/web-interface/view/detail?bvid=BV1PmS4zfESM"
     ));
 
-    // 3. Complete lazy view/detail -> updates SetSidebar with enriched intro (tags + desc_v2).
+    // 3. Lazy view/detail hydrates the intro without mounting it over the comment list.
     let (_s, _) = host.deliver_response(&mut plugin, g, detail_op, 200);
     let (detail_read, _) = host.tasks.pop_front().unwrap();
     let detail_cmds = host.deliver_read_eof(&mut plugin, g, detail_read, &view_detail_bytes);
-    let intro_panel = find_sidebar(&detail_cmds).expect("enriched intro sidebar");
+    let intro_panel = find_sidebar(&detail_cmds).expect("comment sidebar after intro hydration");
     assert_eq!(assert_host_valid_sidebar(intro_panel), 1);
     assert!(plugin.windows[&Id(1)].content.intro_loaded);
     let loaded_intro = plugin.windows[&Id(1)].content.intro.as_ref().unwrap();

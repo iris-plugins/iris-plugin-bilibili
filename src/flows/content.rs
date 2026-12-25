@@ -84,8 +84,17 @@ pub(crate) struct CommentModel {
     pub local_dirty: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SidebarPage {
+    #[default]
+    Comments,
+    Intro,
+    Settings,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WindowContentState {
+    pub page: SidebarPage,
     pub subject: Option<CommentSubject>,
     pub intro_source: Option<IntroSource>,
     pub intro: Option<VideoIntro>,
@@ -1153,7 +1162,7 @@ impl WindowState {
         cmds
     }
 
-    /// Cancels in-flight comment read jobs (`CommentMain` / `CommentSub`) on sort switch.
+    /// Cancels in-flight comment read jobs (`CommentMain` / `CommentSub`) when the list unmounts.
     fn cancel_comment_read_jobs(&mut self, host: &mut impl Host, reason: &str) -> Vec<HostCommand> {
         let mut cmds = Vec::new();
         let ids: Vec<Id> = self
@@ -1512,7 +1521,10 @@ impl BilibiliPlugin {
             }];
         };
         let expected_key = effective_data_key(&subject, state.content.sort);
-        if request.id != content::COMMENTS_WIDGET_ID || request.data_key != expected_key {
+        if state.content.page != SidebarPage::Comments
+            || request.id != content::COMMENTS_WIDGET_ID
+            || request.data_key != expected_key
+        {
             return vec![HostCommand::CollectionError {
                 mount_id: request.mount_id,
                 request_id: request.request_id,
@@ -1702,6 +1714,30 @@ impl BilibiliPlugin {
                 retryable: true,
             }]
         }
+    }
+
+    pub(crate) fn switch_sidebar_page(
+        &self,
+        state: &mut WindowState,
+        page: SidebarPage,
+        host: &mut impl Host,
+    ) -> Vec<HostCommand> {
+        if state.content.subject.is_none() || page == state.content.page {
+            return Vec::new();
+        }
+        let mut cmds = Vec::new();
+        if state.content.page == SidebarPage::Comments {
+            // Returning creates a new host mount. Retire reads tied to the old one,
+            // but keep the reply target, draft key, sort order and pending writes.
+            cmds = state.cancel_comment_read_jobs(host, "已离开评论区");
+            state.content.comments.reset_for_reload();
+        }
+        state.content.page = page;
+        if page == SidebarPage::Intro {
+            self.maybe_start_intro_fetch(state, host);
+        }
+        cmds.extend(self.sync_ui(state));
+        cmds
     }
 
     /// Switches comment sort (`热门` / `最新`), resetting the comment model so the new `data_key`

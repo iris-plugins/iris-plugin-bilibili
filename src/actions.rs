@@ -7,6 +7,7 @@ use crate::{
     cheese,
     content::{self, CommentSort},
     danmaku_settings,
+    flows::content::SidebarPage,
     library::{self, MODAL_LOGIN, MODAL_SETTINGS},
     playback,
     route::{FolderNode, FolderRoute},
@@ -244,6 +245,15 @@ impl BilibiliPlugin {
                 }
             }
             "intro" => cmds.extend(self.handle_intro_command(state, host)),
+            content::actions::COMMENTS => {
+                cmds.extend(self.switch_sidebar_page(state, SidebarPage::Comments, host))
+            }
+            content::actions::INTRO => {
+                cmds.extend(self.switch_sidebar_page(state, SidebarPage::Intro, host))
+            }
+            content::actions::SETTINGS => {
+                cmds.extend(self.switch_sidebar_page(state, SidebarPage::Settings, host))
+            }
             content::actions::SORT_HOT => {
                 cmds.extend(self.handle_sort_switch(state, CommentSort::Hot, host));
             }

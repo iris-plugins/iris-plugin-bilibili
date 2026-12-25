@@ -283,29 +283,10 @@ fn now_playing_card_parts_list_dock_and_part_navigation() {
     assert_eq!(np.series_title, "三P教程");
     assert_eq!(np.owner, "UP丙");
 
-    // Active UGC media turns the sidebar panel into 简介 + 评论 Collection + 发评提示 above
-    // the collapsible account/settings sections.
+    // Only compact navigation, sort controls and the editor share the list viewport.
     let panel = sidebar(&opened).expect("sidebar");
     check_sidebar(panel);
-    assert_eq!(
-        panel_headings(panel),
-        [
-            "简介",
-            "评论",
-            "",
-            "",
-            "账号",
-            "播放",
-            "弹幕",
-            "本机观看记录",
-        ]
-    );
-    assert!(
-        panel.sections[4..8]
-            .iter()
-            .all(|s| s.collapsible && s.collapsed),
-        "account/settings sections should collapse while viewing 简介/评论"
-    );
+    assert_eq!(panel_headings(panel), ["", "评论", "", ""]);
 
     let badges = opened
         .iter()

@@ -1,11 +1,11 @@
 //! Declarative UI for `community.bilibili` (Iris v0.0.25 widgets).
 //!
-//! - Sidebar panel: account and settings only. Browsing happens in Iris's browse page, where
+//! - Sidebar panel: comments, intro and settings. Browsing happens in Iris's browse page, where
 //!   the catalog sources show up as one row of tabs (「哔哩哔哩 · 推荐」 → 「推荐」); parts and
 //!   episodes are listed by the host from the resolved playlist.
 //! - Dock: a part / episode / lesson badge and a danmaku badge (Iris shows badges when the video is at
 //!   least ~760 px wide) plus icon-only toolbar buttons (~620 px and wider).
-//! - Modals: only the login modal (QR code polled by a modal timer, or a pasted cookie), the
+//! - Modals: the intro modal, login modal (QR code polled by a modal timer, or a pasted cookie), the
 //!   settings modal, and the direct-open shortcut modal.
 //!
 //! Every builder stays inside host validation limits (container depth <= 4, <= 512 widgets,
@@ -17,7 +17,7 @@ use crate::{
     auth::{PendingQr, Preferences, StoredSession},
     content::{self, CommentSort, VideoIntro},
     danmaku_settings,
-    flows::content as content_flow,
+    flows::content::{self as content_flow, SidebarPage},
     library::{MODAL_LOGIN, MODAL_SETTINGS, NowPlaying},
     playback::qn_label,
 };
@@ -66,36 +66,16 @@ pub(crate) fn window_commands(
     ]
 }
 
-/// Sidebar panel layout:
-/// - While a Bilibili VOD (UGC / PGC / Cheese) is playing:
-///   0. 简介 `RichText` (`max_lines: 8`, `expandable`)
-///   1. 评论 sort buttons (热门 / 最新)
-///   2. Non-collapsible section holding the single `Collection` (`ContentScope::Media`) at depth 0
-///   3. 发评 `TextArea` (when logged in & enabled) or hint label
-///   4. Collapsible (default-collapsed) account / playback / danmaku / local-history sections (4..=7)
-/// - Otherwise (idle or live): account & settings sections plus a one-line hint.
+/// Iris scrolls only the collection when one is mounted. Keep unbounded content
+/// (rich text and settings) on their own scrollable pages, outside that layout.
 pub(crate) fn build_sidebar(
     session: &StoredSession,
     prefs: &Preferences,
     state: &WindowState,
 ) -> SidebarPanel {
-    let mut playback = SectionBuilder::new("播放");
-    for widget in playback_widgets(prefs) {
-        playback = playback.widget(widget);
-    }
-    let mut danmaku = SectionBuilder::new("弹幕");
-    for widget in danmaku_widgets(prefs) {
-        danmaku = danmaku.widget(widget);
-    }
-    let account = account_section(session);
-    let history = local_history_section(prefs);
-
+    let panel = SidebarBuilder::new("哔哩哔哩");
     let Some(subject) = state.content.subject else {
-        return SidebarBuilder::new("哔哩哔哩")
-            .section(account)
-            .section(playback)
-            .section(danmaku)
-            .section(history)
+        return settings_panel(panel, session, prefs)
             .section(SectionBuilder::new("").widget(note(vec![
                 plain_label(IDLE_CONTENT_HINT, true),
                 plain_label(SHORTCUT_HINT, true),
@@ -103,12 +83,33 @@ pub(crate) fn build_sidebar(
             .build();
     };
 
-    let display_intro = display_intro_for(state);
-    let intro_sec = SectionBuilder::new("简介").widget(content::intro_widget(
-        content::INTRO_WIDGET_ID,
-        &display_intro,
-        Some(8),
-    ));
+    let page = state.content.page;
+    let panel = panel.section(SectionBuilder::new("").button_group(vec![
+        pill(
+            "评论",
+            content::actions::COMMENTS,
+            page == SidebarPage::Comments,
+        ),
+        pill("简介", content::actions::INTRO, page == SidebarPage::Intro),
+        pill(
+            "设置",
+            content::actions::SETTINGS,
+            page == SidebarPage::Settings,
+        ),
+    ]));
+    match page {
+        SidebarPage::Settings => return settings_panel(panel, session, prefs).build(),
+        SidebarPage::Intro => {
+            return panel
+                .section(SectionBuilder::new("").widget(content::intro_widget(
+                    content::INTRO_WIDGET_ID,
+                    &display_intro_for(state),
+                    Some(8),
+                )))
+                .build();
+        }
+        SidebarPage::Comments => {}
+    }
 
     let comments_heading = match state.content.comments.all_count {
         Some(n) => format!("评论 · {}", compact_count(n)),
@@ -148,7 +149,7 @@ pub(crate) fn build_sidebar(
             .unwrap_or_else(|| "当前评论区暂不可发表评论。".into());
         SectionBuilder::new("").label(hint, true, false)
     } else {
-        let mut sec = SectionBuilder::new("发表评论");
+        let mut sec = SectionBuilder::new("");
         if let Some(target) = &state.content.reply_target {
             let who = sanitize_single_line(&target.name, 48);
             sec = sec.widget(Widget::Row {
@@ -181,16 +182,31 @@ pub(crate) fn build_sidebar(
         ))
     };
 
-    SidebarBuilder::new("哔哩哔哩")
-        .section(intro_sec)
+    panel
         .section(sort_sec)
         .section(list_sec)
         .section(editor_sec)
-        .section(account.collapsible(true).collapsed(true))
-        .section(playback.collapsible(true).collapsed(true))
-        .section(danmaku.collapsible(true).collapsed(true))
-        .section(history.collapsible(true).collapsed(true))
         .build()
+}
+
+fn settings_panel(
+    panel: SidebarBuilder,
+    session: &StoredSession,
+    prefs: &Preferences,
+) -> SidebarBuilder {
+    let mut playback = SectionBuilder::new("播放");
+    for widget in playback_widgets(prefs) {
+        playback = playback.widget(widget);
+    }
+    let mut danmaku = SectionBuilder::new("弹幕");
+    for widget in danmaku_widgets(prefs) {
+        danmaku = danmaku.widget(widget);
+    }
+    panel
+        .section(account_section(session))
+        .section(playback)
+        .section(danmaku)
+        .section(local_history_section(prefs))
 }
 
 fn display_intro_for(state: &WindowState) -> VideoIntro {
