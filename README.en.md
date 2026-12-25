@@ -6,7 +6,7 @@ Release **0.4.0** (Plugin API `0.1.3`, sidebar 简介/评论 content panel) requ
 
 A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.61` or later, Plugin API `0.1.3`), built on the `iris-plugin-sdk` 0.4.0 sources vendored from the Iris `v0.0.61` tag (`vendor/`) with zero changes to Iris core.
 
-## Overview (`v0.3.x`)
+## Overview (`v0.4.x`)
 
 - **Eight Sources & Multi-Level Directories**: Select **哔哩哔哩** under `Browse → Locations` to switch across eight tabs: `Recommend / Popular / Bangumi / Cheese / Live / Following / Favorites / History`. Every folder supports **clickable multi-level breadcrumbs**, **parent navigation**, **in-folder keyword filtering**, and **one-click playable folders** (`playable_folder`). Use command **哔哩哔哩：输入 BV / av / ep / 直播间号播放…** (suggested shortcut `u`) to jump directly by ID or URL. Tabs requiring sign-in display an inline login prompt when signed out.
 - **Collections, Series, Subscribed Favorites & Creator Spaces**:
@@ -16,8 +16,13 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 - **Bilibili Cheese / Courses (`课堂` / PUGV)**:
   - Dedicated `Cheese` tab covering featured courses, hot rankings, category drill-down, `seasonSeek` course search, and signed-in **Purchased Courses** & **Favorited Courses**.
   - Supports both sectioned course outlines and `ep_catalogue` lesson-range outlines, DASH adaptive playback plus 5-minute MP4 trial previews (`is_preview`), real-time XML danmaku, `aid`-signed WBI CC/AI subtitles & timeline chapters, local watch resume, and `type=10` cloud progress heartbeats.
-- **Playlist**: Multi-part (`分P`) videos, UGC collections, series, bangumi episodes, and Cheese lessons populate Iris's `Playlist` page under `Up Next` (with automatic sliding windows for large series); plugin action buttons (**Danmaku On/Off**, **Reload Danmaku**) appear under the title and in the context menu.
-- **Settings Panel**: Focused purely on account and preferences (account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle & opacity, local watch history), reachable via the gear icon in the `Browse` header.
+- **Playlist**: Multi-part (`分P`) videos, UGC collections, series, bangumi episodes, and Cheese lessons populate Iris's `Playlist` page under `Up Next` (with automatic sliding windows for large series); plugin action buttons (**Danmaku On/Off**, **Reload Danmaku**, **Open Directory**, **Video Intro**) appear under the title and in the context menu.
+- **Sidebar Video Intro & Interactive Comments (`v0.4.0`)**:
+  - While playing a Bilibili video, Bangumi episode, or Cheese lesson, click the gear icon (**Plugin Settings**) in the `Browse` header to view the rich **Video Intro** and **Comments** panel (Account & Settings sections collapse neatly below; when idle, the panel remains Account & Settings plus a one-line hint):
+    - **Rich Intro (`简介`)**: Expandable `RichText` showing title, uploader/co-creators, stats, tags, `desc_v2` `@mentions` & links, Bangumi ratings/actors/staff, and Cheese release info/FAQ/brief images. Also reachable anytime from the right-click context menu or command palette via **哔哩哔哩：视频简介** (`intro`) in a dedicated modal.
+    - **Paginated Comments & Sub-Replies (`评论` / `楼中楼`)**: **Hot / Latest** sort switching, cursor pagination (UGC/Bangumi `type=1`, Cheese `type=33` keyed by `ep_id`; anonymous reads omit `buvid3` while sending `CURRENT_FNVAL=4048` for full 20/page pagination, with a sign-in hint row at the end), pinned & uploader-liked badges, inline comment pictures, and thread **Expand / Load More / Collapse**.
+    - **Likes & Multiline Comment / Reply Posting**: Signed-in users can like comments, target any comment or sub-reply, and post via the sidebar `TextArea` editor. *(Note: write success response parsing is coded defensively and verified structurally offline; live write verification requires an authenticated user account.)*
+- **Settings Panel**: Account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle & opacity, and local watch history — reachable via the gear icon in the `Browse` header (collapsed below comments during playback).
 - **Fast Startup & Resume**:
   - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season/cheese metadata for instant episode and quality switching.
   - Persists local watch progress automatically, merges cloud history (across UGC, Bangumi, and Cheese) when signed in, and reports playback heartbeat progress.
@@ -35,6 +40,8 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
    - Supports **DASH adaptive audio/video** (Dolby Vision / 8K / 4K / 1080P60, HEVC / AV1 / AVC preference, HTTPS CDN priority), Cheese MP4 trial previews, and live FLV and HLS streams. Live playback prefers HTTPS and continuous FLV on comparable CDNs, with manual switching to HLS fMP4 or TS when offered.
 4. **Danmaku, Subtitles & Chapters (`media_enhance` + `ui_overlay`)**:
    - Fetches and decompresses real-time XML danmaku overlays, converts CC/AI subtitles to WebVTT, and attaches chapter markers to the timeline for both regular videos and Cheese courses.
+5. **Sidebar Intro & Interactive Comments (API `0.1.3` Content Panel, Zero New Permissions)**:
+   - Reuses existing `ui_sidebar`, `ui_modal`, and `net_http` permissions with Iris content widgets (`RichText` + `Collection` + `TextArea`) for rich video/Bangumi/Cheese intros, paginated comments & sub-replies, likes, and multiline comment posting — adding no permissions or network hosts so upgrades remain silent.
 
 ## Permissions
 
@@ -46,11 +53,11 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 | `media_enhance` | Attach CC/AI WebVTT subtitles and chapter markers. |
 | `secrets` | Store Bilibili cookies/session credentials securely in the OS vault. |
 | `notifications` | Display sign-in, sync, and playback feedback. |
-| `ui_sidebar` | Render the Account & Settings panel. |
+| `ui_sidebar` | Render the Video Intro & Comments content panel and collapsible Account & Settings sections. |
 | `ui_status` | Show part/episode/lesson progress and clickable danmaku status badge. |
 | `ui_toolbar` | Provide the Browse button. |
 | `ui_overlay` | Render scrolling timed danmaku over the video viewport. |
-| `ui_modal` | Show QR sign-in, Cookie import, direct ID open, and Settings dialogs. |
+| `ui_modal` | Show QR sign-in, Cookie import, direct ID open, full Video Intro, and Settings dialogs. |
 | `net_http` | Communicate with Bilibili API and CDN hosts declared in `plugin.json`. |
 
 ## Installation

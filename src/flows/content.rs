@@ -2321,14 +2321,30 @@ impl BilibiliPlugin {
                     && account_epoch == self.account_epoch
                     && state.content.subject == Some(subject)
                 {
-                    let mid = self.session.dede_user_id.parse::<u64>().unwrap_or(0);
-                    let author = self.session.uname.clone().unwrap_or_default();
-                    let inserted = mapped.rpid.is_some_and(|rpid| {
+                    let parsed_reply = content::parse_added_reply(json);
+                    let rpid = mapped
+                        .rpid
+                        .or_else(|| parsed_reply.as_ref().map(|c| c.rpid));
+                    let mid = parsed_reply
+                        .as_ref()
+                        .map(|c| c.mid)
+                        .filter(|&m| m > 0)
+                        .unwrap_or_else(|| self.session.dede_user_id.parse::<u64>().unwrap_or(0));
+                    let author = parsed_reply
+                        .as_ref()
+                        .map(|c| c.author.clone())
+                        .filter(|a| !a.is_empty())
+                        .unwrap_or_else(|| self.session.uname.clone().unwrap_or_default());
+                    let body_msg = parsed_reply
+                        .map(|c| c.message)
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or(message);
+                    let inserted = rpid.is_some_and(|rpid| {
                         state.content.comments.apply_add_confirmed(
                             rpid,
                             author,
                             mid,
-                            message,
+                            body_msg,
                             target.as_ref(),
                         )
                     });

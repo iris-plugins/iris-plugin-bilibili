@@ -1913,3 +1913,957 @@ fn uncached_pgc_intro_backfills_comment_subject_from_season_response() {
     assert_eq!(assert_host_valid_sidebar(panel), 1);
     host.assert_zero_live_handles();
 }
+
+fn load_fixture_bytes(name: &str, fallback: Value) -> Vec<u8> {
+    let external = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures")
+        .join(name);
+    if let Ok(raw) = std::fs::read(&external) {
+        raw
+    } else {
+        serde_json::to_vec(&fallback).unwrap()
+    }
+}
+
+/// Mirrors `crates/iris-plugin-host/src/validation/collection.rs` row widget & batch limits.
+fn assert_host_valid_collection_rows(rows: &[iris_plugin_sdk::api::content::CollectionRow]) {
+    assert!(
+        rows.len() <= iris_plugin_sdk::api::content::COLLECTION_BATCH_ROWS,
+        "batch exceeds 64 rows: {}",
+        rows.len()
+    );
+    let mut keys = BTreeSet::new();
+    let mut total_widgets = 0usize;
+    for row in rows {
+        assert!(is_valid_id(&row.key), "invalid row key: {:?}", row.key);
+        assert!(
+            keys.insert(row.key.clone()),
+            "duplicate row key: {}",
+            row.key
+        );
+        assert!(row.revision.0 > 0, "row revision must be > 0");
+        assert!(!row.widgets.is_empty(), "row widgets must be non-empty");
+        let mut row_ids = BTreeSet::new();
+        let mut collections = 0usize;
+        validate_widgets_strict(
+            &row.widgets,
+            0,
+            false,
+            &mut collections,
+            &mut row_ids,
+            &mut total_widgets,
+        );
+        assert_eq!(collections, 0);
+        assert_allowed_row_widgets(&row.widgets);
+    }
+    assert!(
+        total_widgets <= 512,
+        "batch exceeds 512 widgets: {total_widgets}"
+    );
+}
+
+fn assert_allowed_row_widgets(widgets: &[Widget]) {
+    for w in widgets {
+        match w {
+            Widget::Label {
+                visible_when: None, ..
+            }
+            | Widget::Stat { .. }
+            | Widget::Progress { .. }
+            | Widget::RichText { .. }
+            | Widget::Button { .. }
+            | Widget::Image {
+                action_id: None, ..
+            }
+            | Widget::Badge {
+                action_id: None, ..
+            }
+            | Widget::Divider => {}
+            Widget::Card {
+                children,
+                visible_when: None,
+                ..
+            }
+            | Widget::Column {
+                children,
+                visible_when: None,
+                ..
+            }
+            | Widget::Row {
+                children,
+                visible_when: None,
+                ..
+            } => {
+                assert_allowed_row_widgets(children);
+            }
+            other => panic!("disallowed widget inside CollectionRow: {other:?}"),
+        }
+    }
+}
+
+fn fixture_reply_stub(rpid: u64, uname: &str, msg: &str, rcount: u64, top: bool) -> Value {
+    json!({
+        "rpid": rpid,
+        "rpid_str": rpid.to_string(),
+        "oid": 117_841_890_117_211u64,
+        "type": 1,
+        "mid": 2000 + rpid % 1000,
+        "root": 0,
+        "parent": 0,
+        "count": rcount,
+        "rcount": rcount,
+        "ctime": 1_700_000_000,
+        "like": 42,
+        "action": 0,
+        "member": {
+            "mid": (2000 + rpid % 1000).to_string(),
+            "uname": uname,
+            "level_info": { "current_level": 6 }
+        },
+        "content": { "message": msg, "members": [] },
+        "reply_control": {
+            "time_desc": "1天前发布",
+            "is_up_top": top,
+            "sub_reply_entry_text": if rcount > 0 { format!("共{rcount}条回复") } else { String::new() }
+        },
+        "up_action": { "like": top, "reply": false }
+    })
+}
+
+#[test]
+fn e2e_ugc_full_pipeline_real_fixtures_intro_paging_expand_like_reply_modal_and_cleanup() {
+    let view_detail_bytes = load_fixture_bytes(
+        "view_detail_sample.json",
+        json!({
+            "code": 0,
+            "data": {
+                "View": {
+                    "bvid": "BV1PmS4zfESM",
+                    "aid": 117_841_890_117_211u64,
+                    "title": "集成测试视频标题",
+                    "desc": "普通简介",
+                    "desc_v2": [
+                        { "raw_text": "感谢 ", "type": 1, "biz_id": 0 },
+                        { "raw_text": "合作UP", "type": 2, "biz_id": 999 }
+                    ],
+                    "pubdate": 1_700_000_000,
+                    "owner": { "mid": 1001, "name": "测试作者" },
+                    "stat": { "view": 123456, "danmaku": 456, "reply": 1110, "like": 9999, "coin": 888, "favorite": 777 }
+                },
+                "Tags": [
+                    { "tag_id": 1, "tag_name": "动画", "tag_type": "old_channel" },
+                    { "tag_id": 2, "tag_name": "测试话题", "tag_type": "topic" }
+                ]
+            }
+        }),
+    );
+    let main_hot_bytes = load_fixture_bytes(
+        "reply_wbi_main_hot.json",
+        json!({
+            "code": 0,
+            "data": {
+                "cursor": {
+                    "is_begin": true,
+                    "is_end": false,
+                    "all_count": 1110,
+                    "pagination_reply": { "next_offset": "CAEiAggC" }
+                },
+                "top_replies": [fixture_reply_stub(328_088_558_640, "作者本人", "置顶说明", 0, true)],
+                "replies": [
+                    fixture_reply_stub(328_023_866_272, "观众甲", "第一条热评 @合作UP", 15, false),
+                    fixture_reply_stub(328_050_518_208, "观众乙", "第二条热评", 0, false)
+                ]
+            }
+        }),
+    );
+    let main_page2_bytes = load_fixture_bytes(
+        "reply_wbi_main_page2.json",
+        json!({
+            "code": 0,
+            "data": {
+                "cursor": {
+                    "is_begin": false,
+                    "is_end": true,
+                    "all_count": 1110,
+                    "pagination_reply": {}
+                },
+                "replies": [fixture_reply_stub(324_195_058_193, "观众丙", "第二页热评", 0, false)]
+            }
+        }),
+    );
+    let sub_replies_bytes = load_fixture_bytes(
+        "reply_sub_replies.json",
+        json!({
+            "code": 0,
+            "data": {
+                "page": { "num": 1, "size": 10, "count": 25 },
+                "root": fixture_reply_stub(328_023_866_272, "观众甲", "第一条热评", 25, false),
+                "replies": [
+                    fixture_reply_stub(4_066_363_586, "楼中楼1", "回复内容一", 0, false),
+                    fixture_reply_stub(4_070_566_836, "楼中楼2", "回复内容二", 0, false)
+                ]
+            }
+        }),
+    );
+
+    let mut plugin = BilibiliPlugin::default();
+    plugin.session.buvid3 = "GUEST-BUVID3-E2E".into();
+    seed_wbi(&mut plugin);
+    let mut host = HandleTrackHost::default();
+    let g = Generation {
+        media: Id(1),
+        seek: Id(0),
+        context: Id(1),
+    };
+
+    // 1. Open UGC video (48-bit aid) and drain enhancement tasks.
+    let aid = 117_841_890_117_211u64;
+    let opened = open_ugc_media(&mut plugin, &mut host, g, "BV1PmS4zfESM", aid, 28_000_001);
+    assert_eq!(assert_host_valid_sidebar(find_sidebar(&opened).unwrap()), 1);
+    for (op, _) in std::mem::take(&mut host.tasks) {
+        let _ = host.deliver_err(&mut plugin, g, op, "cancelled");
+    }
+    host.assert_zero_live_handles();
+
+    let subject = CommentSubject::ugc(aid);
+    let data_key = content::comment_data_key(&subject, CommentSort::Hot);
+    assert_eq!(data_key, format!("c1-{aid}-hot"));
+
+    // 2. CollectionRead(Initial) -> fires cookie-less CommentMain + lazy view/detail!
+    let init_cmds = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::CollectionRead {
+                    request: CollectionRead {
+                        mount_id: Id(10),
+                        request_id: Id(101),
+                        id: content::COMMENTS_WIDGET_ID.into(),
+                        data_key: data_key.clone(),
+                        base_revision: WireU64(0),
+                        before: false,
+                        after: false,
+                        reason: CollectionReason::Initial,
+                        anchor: None,
+                        byte_budget: 262_144,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert!(init_cmds.is_empty());
+    let (main1_op, main1_task) = host.tasks.pop_front().expect("CommentMain page 1");
+    let (detail_op, detail_task) = host.tasks.pop_front().expect("lazy IntroDetail");
+    let Task::HttpStart {
+        url: main1_url,
+        headers: main1_headers,
+        ..
+    } = main1_task
+    else {
+        panic!("expected CommentMain HttpStart");
+    };
+    assert!(main1_url.starts_with("https://api.bilibili.com/x/v2/reply/wbi/main?"));
+    assert!(main1_url.contains(&format!("oid={aid}")));
+    assert!(
+        main1_url.contains("type=1")
+            && main1_url.contains("mode=3")
+            && main1_url.contains("w_rid=")
+    );
+    let main1_cookie = main1_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v.as_str())
+        .unwrap();
+    assert_eq!(
+        main1_cookie, "CURRENT_FNVAL=4048",
+        "guest comment read must omit buvid3 while staying non-empty"
+    );
+    assert!(matches!(
+        detail_task,
+        Task::HttpStart { url, .. } if url == "https://api.bilibili.com/x/web-interface/view/detail?bvid=BV1PmS4zfESM"
+    ));
+
+    // 3. Complete lazy view/detail -> updates SetSidebar with enriched intro (tags + desc_v2).
+    let (_s, _) = host.deliver_response(&mut plugin, g, detail_op, 200);
+    let (detail_read, _) = host.tasks.pop_front().unwrap();
+    let detail_cmds = host.deliver_read_eof(&mut plugin, g, detail_read, &view_detail_bytes);
+    let intro_panel = find_sidebar(&detail_cmds).expect("enriched intro sidebar");
+    assert_eq!(assert_host_valid_sidebar(intro_panel), 1);
+    assert!(plugin.windows[&Id(1)].content.intro_loaded);
+    let loaded_intro = plugin.windows[&Id(1)].content.intro.as_ref().unwrap();
+    assert!(!loaded_intro.tags.is_empty());
+    assert!(!loaded_intro.desc.is_empty());
+
+    // 4. Complete CommentMain page 1 -> pinned comment first, valid host rows, count heading updated!
+    let (_s, _) = host.deliver_response(&mut plugin, g, main1_op, 200);
+    let (main1_read, _) = host.tasks.pop_front().unwrap();
+    let main1_cmds = host.deliver_read_eof(&mut plugin, g, main1_read, &main_hot_bytes);
+    let b1 = main1_cmds
+        .iter()
+        .find_map(|c| match c {
+            HostCommand::CollectionBatch { batch } => Some(batch),
+            _ => None,
+        })
+        .expect("page 1 CollectionBatch");
+    assert_eq!(b1.revision.0, 1);
+    assert!(!b1.before && b1.after);
+    let [CollectionChange::Reset { rows: p1_rows }] = b1.changes.as_slice() else {
+        panic!("expected Reset on page 1");
+    };
+    assert_host_valid_collection_rows(p1_rows);
+    let pinned_rpid = plugin.windows[&Id(1)].content.comments.threads[0]
+        .comment
+        .rpid;
+    assert!(
+        plugin.windows[&Id(1)].content.comments.threads[0]
+            .comment
+            .pinned
+    );
+    assert_eq!(p1_rows[0].key, format!("c-{pinned_rpid}"));
+    let count_panel = find_sidebar(&main1_cmds).expect("count heading sidebar update");
+    assert_eq!(assert_host_valid_sidebar(count_panel), 1);
+    assert!(count_panel.sections[1].heading.contains("评论 ·"));
+
+    // 5. CollectionRead(After) -> sends pagination_str with next_offset (still no buvid3) -> page 2 Insert!
+    let last_p1_key = p1_rows.last().unwrap().key.clone();
+    let expected_offset = plugin.windows[&Id(1)]
+        .content
+        .comments
+        .next_offset
+        .clone()
+        .expect("next_offset");
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::CollectionRead {
+                    request: CollectionRead {
+                        mount_id: Id(10),
+                        request_id: Id(102),
+                        id: content::COMMENTS_WIDGET_ID.into(),
+                        data_key: data_key.clone(),
+                        base_revision: WireU64(1),
+                        before: false,
+                        after: true,
+                        reason: CollectionReason::After,
+                        anchor: Some(last_p1_key.clone()),
+                        byte_budget: 262_144,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let (main2_op, main2_task) = host.tasks.pop_front().expect("CommentMain page 2");
+    let Task::HttpStart {
+        url: main2_url,
+        headers: main2_headers,
+        ..
+    } = main2_task
+    else {
+        panic!("expected page 2 HttpStart");
+    };
+    assert!(main2_url.contains("pagination_str=") && main2_url.contains(&expected_offset));
+    let main2_cookie = main2_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v.as_str())
+        .unwrap();
+    assert!(!main2_cookie.contains("buvid3"));
+    let (_s, _) = host.deliver_response(&mut plugin, g, main2_op, 200);
+    let (main2_read, _) = host.tasks.pop_front().unwrap();
+    let main2_cmds = host.deliver_read_eof(&mut plugin, g, main2_read, &main_page2_bytes);
+    let b2 = main2_cmds
+        .iter()
+        .find_map(|c| match c {
+            HostCommand::CollectionBatch { batch } => Some(batch),
+            _ => None,
+        })
+        .expect("page 2 CollectionBatch");
+    assert_eq!(b2.revision.0, 2);
+    let [
+        CollectionChange::Insert {
+            after,
+            rows: p2_rows,
+        },
+    ] = b2.changes.as_slice()
+    else {
+        panic!("expected Insert on page 2");
+    };
+    assert_eq!(after.as_deref(), Some(last_p1_key.as_str()));
+    assert_host_valid_collection_rows(p2_rows);
+
+    // 6. ContentAction(EXPAND) on a thread with replies -> fetches reply/reply (no buvid3),
+    // blocks duplicate in-flight click, then Refresh diff inserts sub-replies + more_replies_row!
+    let expand_rpid = plugin.windows[&Id(1)]
+        .content
+        .comments
+        .threads
+        .iter()
+        .find(|t| t.comment.reply_count > 0)
+        .unwrap()
+        .comment
+        .rpid;
+    let expand_key = format!("c-{expand_rpid}");
+    let exp_cmds = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::ContentAction {
+                    action: ContentAction {
+                        invocation_id: Id(201),
+                        action_id: actions::EXPAND.into(),
+                        target: ContentTarget::Row {
+                            mount_id: Id(10),
+                            key: expand_key.clone(),
+                            revision: WireU64(1),
+                            widget_id: None,
+                        },
+                        input: None,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert!(exp_cmds.is_empty());
+    let (sub_op, sub_task) = host.tasks.pop_front().expect("CommentSub GET");
+    let Task::HttpStart {
+        url: sub_url,
+        headers: sub_headers,
+        ..
+    } = sub_task
+    else {
+        panic!("expected CommentSub HttpStart");
+    };
+    assert!(sub_url.starts_with("https://api.bilibili.com/x/v2/reply/reply?"));
+    assert!(sub_url.contains(&format!("root={expand_rpid}")) && sub_url.contains("pn=1"));
+    assert!(
+        !sub_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+            .unwrap()
+            .1
+            .contains("buvid3")
+    );
+    // Duplicate EXPAND click while in flight is rejected cleanly with 0 new HTTP tasks.
+    let dup_exp = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::ContentAction {
+                    action: ContentAction {
+                        invocation_id: Id(202),
+                        action_id: actions::EXPAND.into(),
+                        target: ContentTarget::Row {
+                            mount_id: Id(10),
+                            key: expand_key.clone(),
+                            revision: WireU64(1),
+                            widget_id: None,
+                        },
+                        input: None,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert!(matches!(
+        dup_exp.as_slice(),
+        [HostCommand::ContentResult {
+            invocation_id: Id(202),
+            outcome: ContentOutcome::Rejected,
+            ..
+        }]
+    ));
+    assert!(host.tasks.is_empty());
+
+    let (_s, _) = host.deliver_response(&mut plugin, g, sub_op, 200);
+    let (sub_read, _) = host.tasks.pop_front().unwrap();
+    let sub_cmds = host.deliver_read_eof(&mut plugin, g, sub_read, &sub_replies_bytes);
+    assert!(sub_cmds.iter().any(|c| matches!(
+        c,
+        HostCommand::ContentResult {
+            invocation_id: Id(201),
+            outcome: ContentOutcome::Confirmed,
+            ..
+        }
+    )));
+    assert!(
+        sub_cmds
+            .iter()
+            .any(|c| matches!(c, HostCommand::CollectionChanged { mount_id: Id(10) }))
+    );
+
+    let refresh1 = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::CollectionRead {
+                    request: CollectionRead {
+                        mount_id: Id(10),
+                        request_id: Id(103),
+                        id: content::COMMENTS_WIDGET_ID.into(),
+                        data_key: data_key.clone(),
+                        base_revision: WireU64(2),
+                        before: false,
+                        after: b2.after,
+                        reason: CollectionReason::Refresh,
+                        anchor: None,
+                        byte_budget: 262_144,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let [HostCommand::CollectionBatch { batch: exp_batch }] = refresh1.as_slice() else {
+        panic!("expected Refresh batch after expand");
+    };
+    assert_eq!(exp_batch.revision.0, 3);
+    assert!(exp_batch.changes.iter().any(|ch| matches!(
+        ch,
+        CollectionChange::Replace { row } if row.key == expand_key && row.revision.0 == 2
+    )));
+    let inserted_subs = exp_batch
+        .changes
+        .iter()
+        .find_map(|ch| match ch {
+            CollectionChange::Insert { after, rows }
+                if after.as_deref() == Some(expand_key.as_str()) =>
+            {
+                Some(rows)
+            }
+            _ => None,
+        })
+        .expect("expected inserted sub-reply rows");
+    assert_host_valid_collection_rows(inserted_subs);
+    assert!(
+        inserted_subs[0]
+            .key
+            .starts_with(&format!("s-{expand_rpid}-"))
+    );
+    assert!(
+        inserted_subs
+            .last()
+            .unwrap()
+            .key
+            .starts_with(&format!("m-{expand_rpid}-"))
+    );
+
+    // 7. Sign in and ContentAction(LIKE) -> POST reply/action with buvid3 + SESSDATA + csrf!
+    plugin.session.sessdata = "SESS_E2E".into();
+    plugin.session.bili_jct = "CSRF_E2E".into();
+    plugin.session.dede_user_id = "42".into();
+    plugin.session.uname = Some("测试用户".into());
+
+    let pinned_key = format!("c-{pinned_rpid}");
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::ContentAction {
+                    action: ContentAction {
+                        invocation_id: Id(203),
+                        action_id: actions::LIKE.into(),
+                        target: ContentTarget::Row {
+                            mount_id: Id(10),
+                            key: pinned_key.clone(),
+                            revision: WireU64(1),
+                            widget_id: None,
+                        },
+                        input: None,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let (like_op, like_task) = host.tasks.pop_front().expect("CommentLike POST");
+    let Task::HttpStart {
+        method,
+        url: like_url,
+        headers: like_headers,
+        ..
+    } = like_task
+    else {
+        panic!("expected LIKE HttpStart");
+    };
+    assert_eq!(method, "POST");
+    assert_eq!(like_url, content::REPLY_ACTION_URL);
+    let like_cookie = like_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+        .unwrap()
+        .1
+        .as_str();
+    assert!(
+        like_cookie.contains("buvid3=GUEST-BUVID3-E2E")
+            && like_cookie.contains("SESSDATA=SESS_E2E")
+            && like_cookie.contains("bili_jct=CSRF_E2E")
+    );
+    let (_s, _) = host.deliver_response(&mut plugin, g, like_op, 200);
+    let (like_read, _) = host.tasks.pop_front().unwrap();
+    let like_cmds = host.deliver_read_eof(
+        &mut plugin,
+        g,
+        like_read,
+        br#"{"code":0,"message":"0","data":null}"#,
+    );
+    assert!(like_cmds.iter().any(|c| matches!(
+        c,
+        HostCommand::ContentResult {
+            invocation_id: Id(203),
+            outcome: ContentOutcome::Confirmed,
+            ..
+        }
+    )));
+    assert!(
+        like_cmds
+            .iter()
+            .any(|c| matches!(c, HostCommand::CollectionChanged { mount_id: Id(10) }))
+    );
+
+    // 8. ContentAction(REPLY) -> sets target + fresh draft_key -> ContentAction(SUBMIT) -> Confirmed!
+    let reply_cmds = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::ContentAction {
+                    action: ContentAction {
+                        invocation_id: Id(204),
+                        action_id: actions::REPLY.into(),
+                        target: ContentTarget::Row {
+                            mount_id: Id(10),
+                            key: pinned_key.clone(),
+                            revision: WireU64(2),
+                            widget_id: None,
+                        },
+                        input: None,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert!(reply_cmds.iter().any(|c| matches!(
+        c,
+        HostCommand::ContentResult {
+            invocation_id: Id(204),
+            outcome: ContentOutcome::Confirmed,
+            ..
+        }
+    )));
+    let reply_panel = find_sidebar(&reply_cmds).expect("reply sidebar");
+    assert_eq!(assert_host_valid_sidebar(reply_panel), 1);
+    let active_draft = reply_panel.sections[3]
+        .widgets
+        .iter()
+        .find_map(|w| match w {
+            Widget::TextArea { draft_key, .. } => Some(draft_key.clone()),
+            _ => None,
+        })
+        .expect("reply TextArea");
+
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::ContentAction {
+                    action: ContentAction {
+                        invocation_id: Id(205),
+                        action_id: actions::SUBMIT.into(),
+                        target: ContentTarget::Editor {
+                            id: content::EDITOR_WIDGET_ID.into(),
+                            draft_key: active_draft,
+                            modal_id: None,
+                        },
+                        input: Some(ContentInput {
+                            text: "这是一条集成测试回复".into(),
+                            revision: WireU64(1),
+                            attachments: Vec::new(),
+                        }),
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let (add_op, add_task) = host.tasks.pop_front().expect("CommentAdd POST");
+    assert!(matches!(
+        add_task,
+        Task::HttpStart { method, url, .. } if method == "POST" && url == content::REPLY_ADD_URL
+    ));
+    let (_s, _) = host.deliver_response(&mut plugin, g, add_op, 200);
+    let (add_read, _) = host.tasks.pop_front().unwrap();
+    let add_cmds = host.deliver_read_eof(
+        &mut plugin,
+        g,
+        add_read,
+        r#"{"code":0,"data":{"rpid":99990001,"success_toast":"发送成功"}}"#.as_bytes(),
+    );
+    assert!(add_cmds.iter().any(|c| matches!(
+        c,
+        HostCommand::ContentResult {
+            invocation_id: Id(205),
+            outcome: ContentOutcome::Confirmed,
+            message: Some(m),
+        } if m == "发送成功"
+    )));
+    assert!(plugin.windows[&Id(1)].content.reply_target.is_none());
+    assert!(
+        add_cmds
+            .iter()
+            .any(|c| matches!(c, HostCommand::CollectionChanged { mount_id: Id(10) }))
+    );
+
+    // Refresh after like + add -> verifies new sub-reply s-{pinned_rpid}-99990001 is emitted cleanly!
+    let refresh2 = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::CollectionRead {
+                    request: CollectionRead {
+                        mount_id: Id(10),
+                        request_id: Id(104),
+                        id: content::COMMENTS_WIDGET_ID.into(),
+                        data_key,
+                        base_revision: WireU64(3),
+                        before: false,
+                        after: b2.after,
+                        reason: CollectionReason::Refresh,
+                        anchor: None,
+                        byte_budget: 262_144,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let [HostCommand::CollectionBatch { batch: add_batch }] = refresh2.as_slice() else {
+        panic!("expected Refresh batch after add");
+    };
+    let expected_sub_key = format!("s-{pinned_rpid}-99990001");
+    assert!(add_batch.changes.iter().any(|ch| matches!(
+        ch,
+        CollectionChange::Insert { rows, .. } if rows.iter().any(|r| r.key == expected_sub_key)
+    )));
+
+    // 9. Command("intro") -> OpenModal with full RichText passing strict host modal validation.
+    let intro_modal_cmds = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::Command {
+                    id: "intro".into(),
+                    snapshot: None,
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let intro_modal = intro_modal_cmds
+        .iter()
+        .find_map(|c| match c {
+            HostCommand::OpenModal { modal } if modal.id == content::INTRO_MODAL_ID => {
+                Some(&**modal)
+            }
+            _ => None,
+        })
+        .expect("intro modal");
+    assert_host_valid_modal(intro_modal);
+
+    // 10. MediaClosed -> idle sidebar (0 collections) + zero leaked handles!
+    let closed = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::MediaClosed { generation: g }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(assert_host_valid_sidebar(find_sidebar(&closed).unwrap()), 0);
+    host.assert_zero_live_handles();
+}
+
+#[test]
+fn e2e_cheese_type_33_real_fixture_comments_and_cookieless_headers() {
+    let cheese_reply_bytes = load_fixture_bytes(
+        "reply_cheese_episode.json",
+        json!({
+            "code": 0,
+            "data": {
+                "cursor": {
+                    "is_begin": true,
+                    "is_end": true,
+                    "all_count": 843,
+                    "pagination_reply": {}
+                },
+                "top_replies": [fixture_reply_stub(244_150_826_737, "课程助教", "课堂置顶答疑", 3, true)],
+                "replies": [fixture_reply_stub(108_041_107_360, "学员甲", "这节课讲得很清楚", 0, false)]
+            }
+        }),
+    );
+
+    let mut plugin = BilibiliPlugin::default();
+    plugin.session.buvid3 = "CHEESE-GUEST-BUV".into();
+    seed_wbi(&mut plugin);
+    let mut host = HandleTrackHost::default();
+    let g = Generation::default();
+
+    // Open Cheese ep:20766 with a deliberately distinct aid (999_888_777_666) to prove oid=ep_id!
+    plugin.cid_lookup.insert(
+        "cheese/cheese:ep:20766".into(),
+        CidRecord {
+            bvid: String::new(),
+            aid: 999_888_777_666,
+            cid: 55_555_555,
+            ep_id: Some(20_766),
+            season_id: Some(556),
+            is_cheese: true,
+        },
+    );
+    let opened = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::MediaOpened {
+                    generation: g,
+                    snapshot: PlaybackSnapshot {
+                        media: Some(Id(400)),
+                        uri: Some(
+                            "iris-plugin://community.bilibili/cheese/cheese%3Aep%3A20766".into(),
+                        ),
+                        title: Some("课堂第1节".into()),
+                        ..Default::default()
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(assert_host_valid_sidebar(find_sidebar(&opened).unwrap()), 1);
+    for (op, _) in std::mem::take(&mut host.tasks) {
+        let _ = host.deliver_err(&mut plugin, g, op, "cancelled");
+    }
+
+    let subject = CommentSubject::cheese_episode(20_766);
+    let data_key = content::comment_data_key(&subject, CommentSort::Hot);
+    assert_eq!(data_key, "c33-20766-hot");
+
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::CollectionRead {
+                    request: CollectionRead {
+                        mount_id: Id(30),
+                        request_id: Id(301),
+                        id: content::COMMENTS_WIDGET_ID.into(),
+                        data_key,
+                        base_revision: WireU64(0),
+                        before: false,
+                        after: false,
+                        reason: CollectionReason::Initial,
+                        anchor: None,
+                        byte_budget: 262_144,
+                    },
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let (main_op, main_task) = host.tasks.pop_front().expect("Cheese CommentMain");
+    let (_intro_op, intro_task) = host.tasks.pop_front().expect("lazy Cheese Intro");
+    assert!(matches!(
+        intro_task,
+        Task::HttpStart { url, .. } if url.contains("/pugv/view/web/season/v2?ep_id=20766")
+    ));
+    let Task::HttpStart { url, headers, .. } = main_task else {
+        panic!("expected Cheese CommentMain HttpStart");
+    };
+    assert!(
+        url.contains("type=33") && url.contains("oid=20766") && !url.contains("999888777666"),
+        "Cheese comments MUST use type=33 & oid=ep_id (never aid): {url}"
+    );
+    assert_eq!(
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+            .unwrap()
+            .1,
+        "CURRENT_FNVAL=4048"
+    );
+    assert_eq!(
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("referer"))
+            .unwrap()
+            .1,
+        "https://www.bilibili.com/cheese/play/ep20766"
+    );
+
+    let (_s, _) = host.deliver_response(&mut plugin, g, main_op, 200);
+    let (read_op, _) = host.tasks.pop_front().unwrap();
+    let cmds = host.deliver_read_eof(&mut plugin, g, read_op, &cheese_reply_bytes);
+    let batch = cmds
+        .iter()
+        .find_map(|c| match c {
+            HostCommand::CollectionBatch { batch } => Some(batch),
+            _ => None,
+        })
+        .expect("Cheese CollectionBatch");
+    let [CollectionChange::Reset { rows }] = batch.changes.as_slice() else {
+        panic!("expected Cheese Reset");
+    };
+    assert_host_valid_collection_rows(rows);
+    assert!(rows.len() >= 2);
+    assert!(
+        plugin.windows[&Id(1)].content.comments.threads[0]
+            .comment
+            .pinned
+    );
+    assert_eq!(plugin.windows[&Id(1)].content.comments.all_count, Some(843));
+
+    // Close media and drain lazy Cheese season fetch -> zero leaked handles.
+    let _ = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: g,
+                body: Box::new(HostEvent::MediaClosed { generation: g }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    host.assert_zero_live_handles();
+}
