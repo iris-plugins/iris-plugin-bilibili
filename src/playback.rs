@@ -385,6 +385,8 @@ pub fn parse_ugc_view_with_options(
                                 part_title: part.to_owned(),
                                 cover: ep_cover.clone(),
                                 playlist_entry: PlaylistEntry {
+                                    details: None,
+                                    variants: Vec::new(),
                                     kind: Some(SourceEntryKind::Video),
                                     duration: p.get("duration").and_then(Value::as_f64),
                                     subtitle: None,
@@ -431,6 +433,8 @@ pub fn parse_ugc_view_with_options(
                             part_title: String::new(),
                             cover: ep_cover,
                             playlist_entry: PlaylistEntry {
+                                details: None,
+                                variants: Vec::new(),
                                 kind: Some(SourceEntryKind::Video),
                                 duration,
                                 subtitle: None,
@@ -575,6 +579,8 @@ pub fn parse_ugc_view_with_options(
                         let no = p.get("page").and_then(Value::as_u64).unwrap_or(1);
                         let part = p.get("part").and_then(Value::as_str).unwrap_or("");
                         playlist.push(PlaylistEntry {
+                            details: None,
+                            variants: Vec::new(),
                             kind: Some(SourceEntryKind::Video),
                             duration: p.get("duration").and_then(Value::as_f64),
                             subtitle: None,
@@ -599,6 +605,8 @@ pub fn parse_ugc_view_with_options(
             playlist.insert(
                 0,
                 PlaylistEntry {
+                    details: None,
+                    variants: Vec::new(),
                     kind: Some(SourceEntryKind::Video),
                     duration: data.get("duration").and_then(Value::as_f64),
                     subtitle: None,
@@ -647,6 +655,8 @@ pub fn parse_ugc_view_with_options(
                 let no = p.get("page").and_then(Value::as_u64).unwrap_or(1);
                 let part = p.get("part").and_then(Value::as_str).unwrap_or("");
                 playlist.push(PlaylistEntry {
+                    details: None,
+                    variants: Vec::new(),
                     kind: Some(SourceEntryKind::Video),
                     duration: p.get("duration").and_then(Value::as_f64),
                     subtitle: None,
@@ -869,6 +879,8 @@ pub fn parse_pgc_season_with_section(
                 }
             });
             playlist.push(PlaylistEntry {
+                details: None,
+                variants: Vec::new(),
                 kind: Some(SourceEntryKind::Video),
                 duration,
                 subtitle: None,
@@ -1046,6 +1058,8 @@ pub fn build_collection_playlist(
                     format!("{} · P{page_no} {part_title}", item.title)
                 };
                 playlist.push(PlaylistEntry {
+                    details: None,
+                    variants: Vec::new(),
                     kind: Some(SourceEntryKind::Video),
                     duration: *dur,
                     subtitle: None,
@@ -1056,6 +1070,8 @@ pub fn build_collection_playlist(
             }
         } else {
             playlist.push(PlaylistEntry {
+                details: None,
+                variants: Vec::new(),
                 kind: Some(SourceEntryKind::Video),
                 duration: item.duration,
                 subtitle: None,
@@ -1181,6 +1197,9 @@ pub fn build_vod_media(
             .unwrap_or(0);
         let clean_title = clean_media_text(&meta.title, 400);
         return Ok(ResolvedMedia {
+            default_start: None,
+            details: None,
+            playlist_index: None,
             start_position_secs: None,
             chapters: Vec::new(),
             heat: Vec::new(),
@@ -1333,6 +1352,9 @@ pub fn build_live_media(
     let active_variant = (candidates.len() > 1).then(|| candidates[chosen_idx].0.clone());
     let headers = session.media_headers(false);
     Ok(ResolvedMedia {
+        default_start: None,
+        details: None,
+        playlist_index: None,
         start_position_secs: None,
         chapters: Vec::new(),
         heat: Vec::new(),

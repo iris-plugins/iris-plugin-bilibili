@@ -301,6 +301,8 @@ pub(crate) fn parse_video_card_in_parent(
     let actions = video_card_actions(Some(&bvid), videos, up_mid, season_id, in_season_dir);
 
     Some(SourceEntry {
+        details: None,
+        playback_id: None,
         badge,
         description: desc,
         watched_ratio,
@@ -352,6 +354,8 @@ pub(crate) fn parse_bili_user_card(item: &Value) -> Option<SourceEntry> {
     }
     let route = FolderRoute::root(FolderNode::Space { mid }, &uname);
     Some(SourceEntry {
+        details: None,
+        playback_id: None,
         badge: sanitize_badge("UP主"),
         description: (!usign.trim().is_empty()).then(|| sanitize_text(usign, 512)),
         watched_ratio: None,
@@ -388,6 +392,8 @@ pub(super) fn parse_search_item(search_type: &str, item: &Value) -> Option<Sourc
             }
             actions.push(action_copy_link());
             Some(SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("直播"),
                 description: None,
                 watched_ratio: None,
@@ -434,6 +440,8 @@ pub(super) fn parse_season_folder(item: &Value) -> Option<SourceEntry> {
         (true, true) => None,
     };
     Some(SourceEntry {
+        details: None,
+        playback_id: None,
         badge: sanitize_badge(badge_raw),
         description: item
             .get("desc")

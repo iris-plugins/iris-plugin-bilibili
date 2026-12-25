@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 mod account_lifecycle;
 mod cheese;
 mod collections_playback;
+mod content;
+mod content_wiring;
 mod directories;
 mod integration_e2e;
 mod regressions;

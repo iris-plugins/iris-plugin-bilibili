@@ -2,9 +2,9 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-For Iris v0.0.43 and later (including v0.0.60+), use release **0.3.0** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
+Release **0.4.0** (Plugin API `0.1.3`, sidebar 简介/评论 content panel) requires **Iris v0.0.61 or later**; on Iris v0.0.43–v0.0.60 keep using **0.3.0** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
 
-A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.43` or later, Plugin API `0.0.3`), built on the public `iris-plugin-sdk` with zero changes to Iris core.
+A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.61` or later, Plugin API `0.1.3`), built on the `iris-plugin-sdk` 0.4.0 sources vendored from the Iris `v0.0.61` tag (`vendor/`) with zero changes to Iris core.
 
 ## Overview (`v0.3.x`)
 
@@ -65,7 +65,7 @@ A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpe
 
 ## Compatibility & Verified Platforms
 
-- **Iris v0.0.43 or later** · Protocol 2 / ABI 2 · API `0.0.3`.
+- **Iris v0.0.61 or later** · Protocol 2 / ABI 2 · API `0.1.3`.
 - **Verified platforms**: Offline unit tests (`cargo test --locked`), Clippy (native + `wasm32-unknown-unknown`), and reproducible Wasm packaging verified on macOS, Windows, and Linux CI (`ubuntu-24.04`).
 
 ## Local Development & Reproducible Packaging

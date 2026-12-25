@@ -127,6 +127,8 @@ pub fn parse_fav_collected_entries(json: &Value, parent: Option<&FolderRoute>) -
                 sub_parts.push(format!("{}播放", format_count(view_count)));
             }
             entries.push(SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("合集"),
                 description: intro,
                 watched_ratio: None,
@@ -163,6 +165,8 @@ pub fn parse_fav_collected_entries(json: &Value, parent: Option<&FolderRoute>) -
             }
             sub_parts.push(format!("{media_count}个内容"));
             entries.push(SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("订阅夹"),
                 description: intro,
                 watched_ratio: None,
@@ -193,6 +197,8 @@ pub(crate) fn watchlater_quick_entry(parent: Option<&FolderRoute>) -> SourceEntr
         None => FolderRoute::shorthand(FolderNode::Watchlater),
     };
     SourceEntry {
+        details: None,
+        playback_id: None,
         badge: sanitize_badge("播单"),
         description: Some("浏览或一键连播哔哩哔哩「稍后再看」待看视频列表".into()),
         watched_ratio: None,
@@ -286,6 +292,8 @@ pub(crate) fn parse_watchlater_entries(
         }
 
         let entry = SourceEntry {
+            details: None,
+            playback_id: None,
             badge: is_multi_p
                 .then(|| format!("{videos}P"))
                 .as_deref()
@@ -391,6 +399,8 @@ pub(crate) fn parse_ugc_pages_directory(
                 format!("{bvid} · 第 {page_no}/{total} P")
             };
             let entry = SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge(&format!("P{page_no}")),
                 description: None,
                 watched_ratio: None,
@@ -609,6 +619,8 @@ pub(crate) fn parse_ugc_season_view_directory(
                 &sec_title,
             );
             entries.push(SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("章节"),
                 description: None,
                 watched_ratio: None,
@@ -721,6 +733,8 @@ fn parse_ugc_season_episode(
     }
 
     Some(SourceEntry {
+        details: None,
+        playback_id: None,
         badge: is_multi_p
             .then(|| format!("{page_count}P"))
             .as_deref()
@@ -983,6 +997,8 @@ pub(crate) fn parse_medialist_directory(
     {
         let lists_route = current_route.child(FolderNode::SpaceLists { mid }, "合集与系列");
         entries.push(SourceEntry {
+            details: None,
+            playback_id: None,
             badge: sanitize_badge("合集/系列"),
             description: Some("浏览该 UP 主创建的全部视频合集与系列列表".into()),
             watched_ratio: None,
@@ -1001,6 +1017,8 @@ pub(crate) fn parse_medialist_directory(
 
         let cheese_route = current_route.child(FolderNode::SpaceCheese { mid }, "课堂课程");
         entries.push(SourceEntry {
+            details: None,
+            playback_id: None,
             badge: sanitize_badge("课堂"),
             description: Some("浏览该 UP 主在 B站课堂 发布的课程".into()),
             watched_ratio: None,
@@ -1171,6 +1189,8 @@ pub(crate) fn parse_space_lists_directory(
                 &s_title,
             );
             let entry = SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("合集"),
                 description: desc,
                 watched_ratio: None,
@@ -1247,6 +1267,8 @@ pub(crate) fn parse_space_lists_directory(
                 &s_title,
             );
             let entry = SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("系列"),
                 description: desc,
                 watched_ratio: None,
@@ -1396,6 +1418,8 @@ pub(crate) fn parse_pgc_season_directory(
                     &sec_title,
                 );
                 entries.push(SourceEntry {
+                    details: None,
+                    playback_id: None,
                     badge: sanitize_badge("花絮/PV"),
                     description: None,
                     watched_ratio: None,
@@ -1449,6 +1473,8 @@ pub(crate) fn parse_pgc_season_directory(
             let sibling_route =
                 current_route.sibling(FolderNode::PgcSeason { season_id: rel_sid }, &rel_title);
             let entry = SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge("系列季"),
                 description: None,
                 watched_ratio: None,
@@ -1532,6 +1558,8 @@ fn parse_pgc_episode_entry(ep: &Value, section_prefix: Option<&str>) -> Option<S
     }
 
     Some(SourceEntry {
+        details: None,
+        playback_id: None,
         badge: sanitize_badge(badge_raw),
         description: None,
         watched_ratio: None,
@@ -1603,6 +1631,8 @@ pub(crate) fn fallback_cheese_search_page(
             }
             let route = FolderRoute::root(FolderNode::CheeseSeason { season_id }, &title);
             entries.push(SourceEntry {
+                details: None,
+                playback_id: None,
                 badge: sanitize_badge(if price_show.is_empty() {
                     "课堂"
                 } else {
@@ -1637,6 +1667,7 @@ pub(crate) fn fallback_cheese_search_page(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(SourcePage {
+        revision: None,
         breadcrumbs: Vec::new(),
         source_id: source_id.into(),
         folder_id: None,

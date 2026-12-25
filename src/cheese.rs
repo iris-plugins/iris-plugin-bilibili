@@ -326,6 +326,8 @@ pub fn course_card_to_entry(
         None => FolderRoute::root(node, &clean_title),
     };
     SourceEntry {
+        details: None,
+        playback_id: None,
         badge: card.badge.as_deref().and_then(clean_badge),
         description: card
             .description
@@ -781,6 +783,8 @@ fn nav_folder_entry(
     let clean_name = clean_text(name, 240);
     let route = FolderRoute::root(node, &clean_name);
     SourceEntry {
+        details: None,
+        playback_id: None,
         badge: clean_badge(badge),
         description: None,
         watched_ratio: None,
@@ -922,6 +926,7 @@ pub fn parse_cheese_home_page(
 
     sanitize_entries(&mut entries);
     Ok(SourcePage {
+        revision: None,
         breadcrumbs: Vec::new(),
         source_id: source_id.into(),
         folder_id: None,
@@ -971,6 +976,7 @@ fn build_routed_course_list_page(
     sanitize_entries(&mut entries);
     let next_page = has_more.then(|| (page_num.max(1) + 1).to_string());
     SourcePage {
+        revision: None,
         breadcrumbs: clean_breadcrumbs(route, Some(&clean_title)),
         source_id: source_id.into(),
         folder_id: route.page_folder_id(),
@@ -1075,6 +1081,7 @@ pub fn parse_cheese_search_page(
         format!("课堂搜索：{clean_kw}")
     };
     Ok(SourcePage {
+        revision: None,
         breadcrumbs: Vec::new(),
         source_id: source_id.into(),
         folder_id: None,
@@ -1581,6 +1588,8 @@ fn episode_to_entry(
         .or((!outline.cover.is_empty()).then_some(outline.cover.as_str()));
 
     SourceEntry {
+        details: None,
+        playback_id: None,
         badge: episode_badge(outline, ep),
         description: (!outline.subtitle.is_empty()).then(|| clean_text(&outline.subtitle, 512)),
         watched_ratio: episode_watched_ratio(ep),
@@ -1636,6 +1645,8 @@ fn section_folder_entry(
         .or((!outline.cover.is_empty()).then_some(outline.cover.as_str()));
 
     SourceEntry {
+        details: None,
+        playback_id: None,
         badge: clean_badge(badge_text),
         description: (!outline.subtitle.is_empty()).then(|| clean_text(&outline.subtitle, 512)),
         watched_ratio: None,
@@ -1693,6 +1704,7 @@ pub fn parse_cheese_season_directory(
             sanitize_entries(&mut entries);
 
             Ok(SourcePage {
+                revision: None,
                 breadcrumbs: clean_breadcrumbs(route, Some(&leaf_title)),
                 source_id: source_id.into(),
                 folder_id: route.page_folder_id(),
@@ -1755,6 +1767,7 @@ pub fn parse_cheese_season_directory(
 
             sanitize_entries(&mut entries);
             Ok(SourcePage {
+                revision: None,
                 breadcrumbs: clean_breadcrumbs(route, Some(&outline.title)),
                 source_id: source_id.into(),
                 folder_id: route.page_folder_id(),
@@ -1881,6 +1894,8 @@ pub fn select_cheese_episode_meta(
             };
             let pl_sub = episode_badge(outline, ep);
             playlist.push(PlaylistEntry {
+                details: None,
+                variants: Vec::new(),
                 kind: Some(SourceEntryKind::Video),
                 duration: (ep.duration_secs > 0)
                     .then_some((ep.duration_secs as f64).min(MAX_HOST_DURATION_SECS)),
@@ -2208,6 +2223,9 @@ pub fn parse_cheese_playurl(
         let active_variant = (candidates.len() > 1).then(|| chosen.variant_id.clone());
 
         let media = ResolvedMedia {
+            default_start: None,
+            details: None,
+            playlist_index: None,
             start_position_secs: None,
             chapters: Vec::new(),
             heat: Vec::new(),

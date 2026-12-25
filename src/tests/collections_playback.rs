@@ -269,6 +269,8 @@ fn multi_section_and_multi_p_ugc_season_flattens_playlist_and_slides_large_windo
     // and stripping all bidi/BOM characters + out-of-range durations.
     let huge_list: Vec<PlaylistEntry> = (1..=700)
         .map(|i| PlaylistEntry {
+            details: None,
+            variants: Vec::new(),
             source_id: "cheese".into(),
             entry_id: format!("cheese:ep:{}", 2_800_000 + i),
             title: format!(
@@ -739,6 +741,8 @@ fn cheese_resolve_referer_404_403_danmaku_aid_subtitles_resume_and_type10_heartb
         entry_id: "cheese:ep:2831410".into(),
         playlist: vec![
             PlaylistEntry {
+                details: None,
+                variants: Vec::new(),
                 source_id: "cheese".into(),
                 entry_id: "cheese:ep:2831410".into(),
                 title: "P1 先导课".into(),
@@ -747,6 +751,8 @@ fn cheese_resolve_referer_404_403_danmaku_aid_subtitles_resume_and_type10_heartb
                 subtitle: None,
             },
             PlaylistEntry {
+                details: None,
+                variants: Vec::new(),
                 source_id: "cheese".into(),
                 entry_id: "cheese:ep:2832258".into(),
                 title: "P2 试看课".into(),

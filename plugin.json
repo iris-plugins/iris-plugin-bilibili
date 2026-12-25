@@ -1,12 +1,12 @@
 {
   "id": "community.bilibili",
   "name": "哔哩哔哩",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "Iris Community",
-  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：推荐 / 热门 / 番剧 / 课堂 / 直播 / 关注 / 收藏 / 历史八个来源、多级目录面包屑与合集/系列/稍后再看浏览、B站课堂课程大纲与试看/已购播放、侧栏面板放账号与设置、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
+  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：推荐 / 热门 / 番剧 / 课堂 / 直播 / 关注 / 收藏 / 历史八个来源、多级目录面包屑与合集/系列/稍后再看浏览、B站课堂课程大纲与试看/已购播放、侧栏面板展示视频简介与评论区（热门/最新、楼中楼、点赞与发评）并放账号与设置、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
   "protocol": 2,
   "abi": 2,
-  "api_version": "0.0.3",
+  "api_version": "0.1.3",
   "entry": "plugin.wasm",
   "permissions": [
     "read_state",
@@ -22,7 +22,7 @@
     "ui_modal",
     "net_http"
   ],
-  "subscribe_events": ["media_ended", "media_closed"],
+  "subscribe_events": ["media_ended", "media_closed", "content"],
   "settings_command_id": "settings",
   "network": {
     "net_public": true,
@@ -147,6 +147,12 @@
       "id": "open_directory",
       "title": "哔哩哔哩：打开当前合集 / 目录",
       "subtitle": "在侧栏浏览当前视频所属的合集、分P、番剧、课堂或 UP 主目录",
+      "context_menu": true
+    },
+    {
+      "id": "intro",
+      "title": "哔哩哔哩：视频简介",
+      "subtitle": "查看当前视频的完整简介；评论区在侧栏「插件设置」面板中",
       "context_menu": true
     },
     {

@@ -597,6 +597,7 @@ impl BilibiliPlugin {
                     };
                     return Ok(vec![
                         HostCommand::OpenSourceEntry {
+                            start: None,
                             source_id: source_id.into(),
                             entry_id: target.to_owned(),
                             variant: None,

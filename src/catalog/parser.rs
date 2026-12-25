@@ -52,6 +52,7 @@ pub fn parse_browse_response(
     if code == -101 || code == -401 {
         let route = kind.folder_route();
         return Ok(SourcePage {
+            revision: None,
             breadcrumbs: route.map(FolderRoute::breadcrumbs).unwrap_or_default(),
             source_id: source_id.into(),
             folder_id: route.and_then(FolderRoute::page_folder_id),
@@ -308,6 +309,8 @@ pub fn parse_browse_response(
                             (true, true) => None,
                         };
                         let entry = SourceEntry {
+                            details: None,
+                            playback_id: None,
                             badge: sanitize_badge(if badge_txt.is_empty() {
                                 "番剧"
                             } else {
@@ -349,6 +352,8 @@ pub fn parse_browse_response(
                         }
                         acts.push(action_copy_link());
                         let entry = SourceEntry {
+                            details: None,
+                            playback_id: None,
                             badge: sanitize_badge("合集"),
                             description: None,
                             watched_ratio: None,
@@ -404,6 +409,8 @@ pub fn parse_browse_response(
                     let count = f.get("media_count").and_then(Value::as_u64).unwrap_or(0);
                     let route = FolderRoute::shorthand(FolderNode::FavFolder { media_id: id });
                     entries.push(SourceEntry {
+                        details: None,
+                        playback_id: None,
                         badge: sanitize_badge("收藏夹"),
                         description: None,
                         watched_ratio: None,
@@ -786,6 +793,8 @@ pub fn parse_browse_response(
                         actions.push(action_copy_link());
                     }
                     let entry = SourceEntry {
+                        details: None,
+                        playback_id: None,
                         badge,
                         description: None,
                         watched_ratio,
@@ -881,6 +890,8 @@ pub fn parse_browse_response(
                     }
                     actions.push(action_copy_link());
                     entries.push(SourceEntry {
+                        details: None,
+                        playback_id: None,
                         badge: sanitize_badge("直播"),
                         description: None,
                         watched_ratio: None,
@@ -928,6 +939,7 @@ pub fn parse_browse_response(
     }
 
     let mut page = SourcePage {
+        revision: None,
         breadcrumbs,
         source_id: source_id.into(),
         folder_id,

@@ -1,6 +1,6 @@
 [package]
 name = "iris-plugin-bilibili"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,9 @@ description = "Standalone Bilibili Wasm sandbox plugin for Iris (Protocol 2 / AB
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-iris-plugin-sdk = "0.0.3"
+# Vendored from the Iris `v0.0.61` tag (iris-api / iris-plugin-sdk 0.4.0, plugin API 0.1.4):
+# crates.io only publishes up to 0.1.1, which predates the content (RichText/Collection/TextArea) API.
+iris-plugin-sdk = { path = "vendor/iris-plugin-sdk" }
 miniz_oxide = "0.8"
 percent-encoding = "2.3"
 roxmltree = "0.20"
@@ -28,6 +30,16 @@ todo = "deny"
 unimplemented = "deny"
 
 [workspace]
+resolver = "2"
+
+# The vendored SDK crates inherit these via `*.workspace = true`.
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
 
 [profile.release]
 debug = 0

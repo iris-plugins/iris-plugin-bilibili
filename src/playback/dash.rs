@@ -176,6 +176,9 @@ pub(crate) fn build_dash_media(
 
     let title = sanitize_text(&meta.title, 400);
     Ok(ResolvedMedia {
+        default_start: None,
+        details: None,
+        playlist_index: None,
         start_position_secs: None,
         chapters: Vec::new(),
         heat: Vec::new(),

@@ -6,6 +6,7 @@ mod actions;
 pub mod auth;
 pub mod catalog;
 pub mod cheese;
+pub mod content;
 pub mod danmaku;
 mod enhance;
 mod flows;

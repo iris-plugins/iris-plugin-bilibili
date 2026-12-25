@@ -222,6 +222,7 @@ impl WindowState {
 
 fn open_entry(source_id: &str, entry_id: &str, title: &str) -> HostCommand {
     HostCommand::OpenSourceEntry {
+        start: None,
         source_id: source_id.to_owned(),
         entry_id: entry_id.to_owned(),
         variant: None,

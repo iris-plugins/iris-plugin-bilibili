@@ -616,6 +616,7 @@ fn sources_are_named_as_sidebar_tabs_in_design_order() {
             "哔哩哔哩：弹幕 开/关",
             "哔哩哔哩：刷新弹幕",
             "哔哩哔哩：打开当前合集 / 目录",
+            "哔哩哔哩：视频简介",
         ]
     );
     assert!(
@@ -631,7 +632,7 @@ fn sources_are_named_as_sidebar_tabs_in_design_order() {
 fn bili_mode_preset_claims_an_exclusive_sidebar() {
     let manifest: iris_plugin_sdk::api::v2::Manifest =
         serde_json::from_str(include_str!("../../plugin.json")).unwrap();
-    assert_eq!(manifest.api_version.as_deref(), Some("0.0.3"));
+    assert_eq!(manifest.api_version.as_deref(), Some("0.1.3"));
     let preset = manifest.preset.as_ref().expect("bili-mode preset");
     assert_eq!(preset.name, "B站模式");
     assert_eq!(preset.open_source_id.as_deref(), Some("recommend"));
