@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 
 const MAX_CID_CACHE: usize = 256;
 
+#[cfg(test)]
 pub(crate) type CidInfo = (String, u64, u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub(crate) struct CidRecord {
     pub is_cheese: bool,
 }
 
+#[cfg(test)]
 impl CidRecord {
     pub(crate) fn into_tuple(self) -> CidInfo {
         (self.bvid, self.aid, self.cid)
@@ -121,6 +123,7 @@ impl BilibiliPlugin {
         self.cid_lookup.get(uri).cloned()
     }
 
+    #[cfg(test)]
     pub(super) fn lookup_playing_cid(&self, uri: &str) -> Option<(String, u64, u64)> {
         self.lookup_playing_record(uri).map(CidRecord::into_tuple)
     }

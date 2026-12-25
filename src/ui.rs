@@ -15,6 +15,8 @@
 use crate::{
     WindowState,
     auth::{PendingQr, Preferences, StoredSession},
+    content::{self, CommentSort, VideoIntro},
+    flows::content as content_flow,
     library::{MODAL_LOGIN, MODAL_SETTINGS, NowPlaying},
     playback::qn_label,
 };
@@ -22,16 +24,23 @@ use iris_plugin_sdk::{
     api::{
         ButtonSpec, Color, PluginModal, SelectOption, SidebarPanel, StatusBadge, ToolbarButton,
         Widget,
+        content::ContentScope,
         v2::{HostCommand, source::SourceDescriptor},
     },
-    ui::{ModalBuilder, SectionBuilder, SidebarBuilder, StatusBadgeBuilder, ToolbarButtonBuilder},
+    ui::{
+        self as sdk_ui, ModalBuilder, SectionBuilder, SidebarBuilder, StatusBadgeBuilder,
+        ToolbarButtonBuilder,
+    },
 };
 
 const LOGIN_MODAL_WIDTH: f32 = 440.0;
 const LOGIN_MODAL_MAX_HEIGHT: f32 = 720.0;
 const SETTINGS_MODAL_WIDTH: f32 = 520.0;
 const SETTINGS_MODAL_MAX_HEIGHT: f32 = 720.0;
+const INTRO_MODAL_WIDTH: f32 = 540.0;
+const INTRO_MODAL_MAX_HEIGHT: f32 = 680.0;
 
+const IDLE_CONTENT_HINT: &str = "播放哔哩哔哩视频、番剧或课堂课程后，这里会显示视频简介与评论区。";
 const SHORTCUT_HINT: &str = "在 Iris「设置 → 快捷键」里可以给哔哩哔哩命令（浏览、上一P / 下一P、打开合集/目录、弹幕）绑定按键，命令面板会显示每条命令的建议按键。";
 
 // ---------------------------------------------------------------------------
@@ -56,13 +65,18 @@ pub(crate) fn window_commands(
     ]
 }
 
-/// The plugin panel holds only account and settings. Content lives in the catalog sources,
-/// which Iris shows as tabs under the plugin in its browse page; parts and episodes come back
-/// in the resolved playlist and are listed by the host.
+/// Sidebar panel layout:
+/// - While a Bilibili VOD (UGC / PGC / Cheese) is playing:
+///   0. 简介 `RichText` (`max_lines: 8`, `expandable`)
+///   1. 评论 sort buttons (热门 / 最新)
+///   2. Non-collapsible section holding the single `Collection` (`ContentScope::Media`) at depth 0
+///   3. 发评 `TextArea` (when logged in & enabled) or hint label
+///   4. Collapsible (default-collapsed) account / playback / danmaku / local-history sections (4..=7)
+/// - Otherwise (idle or live): account & settings sections plus a one-line hint.
 pub(crate) fn build_sidebar(
     session: &StoredSession,
     prefs: &Preferences,
-    _state: &WindowState,
+    state: &WindowState,
 ) -> SidebarPanel {
     let mut playback = SectionBuilder::new("播放");
     for widget in playback_widgets(prefs) {
@@ -72,13 +86,181 @@ pub(crate) fn build_sidebar(
     for widget in danmaku_widgets(prefs) {
         danmaku = danmaku.widget(widget);
     }
+    let account = account_section(session);
+    let history = local_history_section(prefs);
+
+    let Some(subject) = state.content.subject else {
+        return SidebarBuilder::new("哔哩哔哩")
+            .section(account)
+            .section(playback)
+            .section(danmaku)
+            .section(history)
+            .section(SectionBuilder::new("").widget(note(vec![
+                plain_label(IDLE_CONTENT_HINT, true),
+                plain_label(SHORTCUT_HINT, true),
+            ])))
+            .build();
+    };
+
+    let display_intro = display_intro_for(state);
+    let intro_sec = SectionBuilder::new("简介").widget(content::intro_widget(
+        content::INTRO_WIDGET_ID,
+        &display_intro,
+        Some(8),
+    ));
+
+    let comments_heading = match state.content.comments.all_count {
+        Some(n) => format!("评论 · {}", compact_count(n)),
+        None => "评论".into(),
+    };
+    let sort_sec = SectionBuilder::new(comments_heading).button_group(vec![
+        pill(
+            CommentSort::Hot.label(),
+            content::actions::SORT_HOT,
+            state.content.sort == CommentSort::Hot,
+        ),
+        pill(
+            CommentSort::Latest.label(),
+            content::actions::SORT_NEW,
+            state.content.sort == CommentSort::Latest,
+        ),
+    ]);
+
+    // Section 2, widget 0: fixed position so updating intro/editor/auth never unmounts the collection.
+    let data_key = content_flow::effective_data_key(&subject, state.content.sort);
+    let list_sec = SectionBuilder::new("").widget(sdk_ui::collection(
+        content::COMMENTS_WIDGET_ID,
+        data_key,
+        ContentScope::Media,
+    ));
+
+    let editor_sec = if !session.is_authenticated() {
+        SectionBuilder::new("").label("登录后可发表评论。", true, false)
+    } else if state.content.comments.input_disabled {
+        let hint = state
+            .content
+            .comments
+            .input_hint
+            .as_deref()
+            .map(|h| sanitize_single_line(h, 128))
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "当前评论区暂不可发表评论。".into());
+        SectionBuilder::new("").label(hint, true, false)
+    } else {
+        let mut sec = SectionBuilder::new("发表评论");
+        if let Some(target) = &state.content.reply_target {
+            let who = sanitize_single_line(&target.name, 48);
+            sec = sec.widget(Widget::Row {
+                children: vec![
+                    plain_label(
+                        if who.is_empty() {
+                            "回复评论".into()
+                        } else {
+                            format!("回复 @{who}")
+                        },
+                        true,
+                    ),
+                    button(
+                        "取消回复",
+                        content::actions::CANCEL_REPLY,
+                        None,
+                        false,
+                        None,
+                    ),
+                ],
+                gap: Some(6.0),
+                wrap: true,
+                visible_when: None,
+            });
+        }
+        let draft = content_flow::effective_draft_key(state, &subject);
+        sec.widget(content::editor_widget(
+            &draft,
+            state.content.reply_target.as_ref(),
+        ))
+    };
+
     SidebarBuilder::new("哔哩哔哩")
-        .section(account_section(session))
-        .section(playback)
-        .section(danmaku)
-        .section(local_history_section(prefs))
-        .section(SectionBuilder::new("").widget(note(vec![plain_label(SHORTCUT_HINT, true)])))
+        .section(intro_sec)
+        .section(sort_sec)
+        .section(list_sec)
+        .section(editor_sec)
+        .section(account.collapsible(true).collapsed(true))
+        .section(playback.collapsible(true).collapsed(true))
+        .section(danmaku.collapsible(true).collapsed(true))
+        .section(history.collapsible(true).collapsed(true))
         .build()
+}
+
+fn display_intro_for(state: &WindowState) -> VideoIntro {
+    if let Some(intro) = &state.content.intro {
+        return intro.clone();
+    }
+    let mut fallback = VideoIntro::default();
+    if let Some(np) = &state.now_playing {
+        fallback.title = if np.series_title.is_empty() {
+            np.title.clone()
+        } else {
+            np.series_title.clone()
+        };
+    }
+    if state.content.intro_loading {
+        fallback.notes.push("正在加载视频简介…".into());
+    } else if let Some(err) = &state.content.intro_error {
+        fallback
+            .notes
+            .push(format!("简介加载失败：{}", sanitize_single_line(err, 120)));
+    }
+    fallback
+}
+
+/// Full 简介 `PluginModal` opened by the `intro` command (`哔哩哔哩：视频简介`).
+pub(crate) fn build_intro_modal(state: &WindowState) -> PluginModal {
+    let title = state
+        .content
+        .intro
+        .as_ref()
+        .map(|i| sanitize_single_line(&i.title, 128))
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            state
+                .now_playing
+                .as_ref()
+                .map(|np| {
+                    let raw = if np.series_title.is_empty() {
+                        &np.title
+                    } else {
+                        &np.series_title
+                    };
+                    sanitize_single_line(raw, 128)
+                })
+                .filter(|t| !t.is_empty())
+        })
+        .unwrap_or_else(|| "视频简介".into());
+
+    let mut modal = ModalBuilder::new(content::INTRO_MODAL_ID, title)
+        .subtitle("查看完整简介；评论区与互动请点击侧栏右上角「插件设置」图标打开")
+        .width(INTRO_MODAL_WIDTH)
+        .max_height(INTRO_MODAL_MAX_HEIGHT)
+        .cancel_label("关闭");
+
+    if let Some(intro) = &state.content.intro {
+        modal = modal.widget(content::intro_widget(content::INTRO_WIDGET_ID, intro, None));
+        if state.content.intro_loading {
+            modal = modal.widget(note(vec![plain_label("正在加载完整简介与标签…", true)]));
+        }
+    } else if state.content.intro_loading {
+        modal = modal.widget(note(vec![plain_label("正在加载视频简介…", true)]));
+    } else if let Some(err) = &state.content.intro_error {
+        modal = modal.widget(note(vec![plain_label(
+            format!("加载视频简介失败：{}", sanitize_single_line(err, 200)),
+            true,
+        )]));
+    } else {
+        modal = modal.widget(note(vec![plain_label("当前视频暂无简介信息。", true)]));
+    }
+
+    modal.build()
 }
 
 fn playback_widgets(prefs: &Preferences) -> Vec<Widget> {
@@ -276,7 +458,7 @@ pub(crate) fn build_statuses(prefs: &Preferences, state: &WindowState) -> Vec<St
     let dm_text = if !prefs.danmaku_enabled {
         "弹幕 关".to_owned()
     } else if state.active_cid.is_some() && !state.danmaku.is_empty() {
-        format!("弹幕 {}", compact_count(state.danmaku.len()))
+        format!("弹幕 {}", compact_count(state.danmaku.len() as u64))
     } else {
         "弹幕 开".to_owned()
     };
@@ -642,7 +824,7 @@ fn opt(value: &str, label: &str) -> SelectOption {
 // Text helpers
 // ---------------------------------------------------------------------------
 
-fn compact_count(n: usize) -> String {
+fn compact_count(n: u64) -> String {
     if n >= 10_000 {
         format!("{:.1}万", n as f64 / 10_000.0)
     } else {
