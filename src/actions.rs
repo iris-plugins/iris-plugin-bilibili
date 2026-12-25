@@ -1,10 +1,15 @@
-//! Sidebar/command actions and modal submission handlers for `community.bilibili`.
+//! Sidebar/command actions, inline `SourceEntryAction` handlers, and modal submission
+//! handlers for `community.bilibili`.
 
 use crate::{
-    BilibiliPlugin, HttpFlow, WindowState,
+    BilibiliPlugin, HttpFlow, InspectDirectoryKind, WindowState,
     auth::StoredSession,
-    library::{MODAL_LOGIN, MODAL_SETTINGS},
-    playback, ui, wbi,
+    cheese,
+    library::{self, MODAL_LOGIN, MODAL_SETTINGS},
+    playback,
+    route::{FolderNode, FolderRoute},
+    ui,
+    wbi::{self, BiliTarget},
 };
 use iris_plugin_sdk::{
     api::{
@@ -98,6 +103,38 @@ impl BilibiliPlugin {
                     modal: Box::new(ui::build_target_modal()),
                 });
             }
+            "open_directory" => {
+                let target_dir = state
+                    .now_playing
+                    .as_ref()
+                    .and_then(|np| np.target_directory());
+                let fallback_inspect = state
+                    .now_playing
+                    .as_ref()
+                    .filter(|np| !np.is_live && !np.key.is_empty())
+                    .map(|np| {
+                        let src = if np.source_id.is_empty() {
+                            "recommend".to_owned()
+                        } else {
+                            np.source_id.clone()
+                        };
+                        let eid = if np.entry_id.is_empty() {
+                            np.key.clone()
+                        } else {
+                            np.entry_id.clone()
+                        };
+                        (src, eid)
+                    });
+                if let Some((source_id, folder_id)) = target_dir {
+                    cmds.extend(Self::open_folder_commands(source_id, Some(folder_id)));
+                } else if let Some((src, eid)) = fallback_inspect {
+                    cmds.extend(self.inspect_entry_directory(state, &src, None, &eid, host));
+                } else if state.now_playing.is_some() {
+                    cmds.push(ui::toast("当前播放内容没有可浏览的合集或目录"));
+                } else {
+                    cmds.push(ui::toast("当前未在播放哔哩哔哩点播视频"));
+                }
+            }
             "library" => cmds.extend(Self::open_library()),
             "hist.clear" => cmds.extend(self.clear_local_history(state, host)),
             "settings" => {
@@ -178,6 +215,292 @@ impl BilibiliPlugin {
             _ => {}
         }
         Ok(cmds)
+    }
+
+    /// Handles inline `SourceEntry.actions` clicks under the SHARED ACTION ID CONTRACT:
+    /// `open_directory`, `open_season_<mid>_<season_id>`, `open_pages_<bvid>`, `open_space_<mid>`, `copy_link`.
+    pub(crate) fn handle_source_entry_action(
+        &self,
+        state: &mut WindowState,
+        source_id: &str,
+        parent_folder_id: Option<&str>,
+        entry_id: &str,
+        action_id: &str,
+        host: &mut impl Host,
+    ) -> Vec<HostCommand> {
+        if action_id == "copy_link" {
+            if let Some(url) = wbi::canonical_target_url(entry_id) {
+                return vec![
+                    HostCommand::CopyToClipboard { text: url },
+                    ui::toast("已复制哔哩哔哩链接"),
+                ];
+            }
+            return vec![ui::toast("无法生成该条目的分享链接")];
+        }
+
+        if let Some(mid_str) = action_id.strip_prefix("open_space_")
+            && let Ok(mid) = mid_str.parse::<u64>()
+            && mid > 0
+        {
+            return Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::Space { mid },
+            );
+        }
+
+        if let Some(raw_bv) = action_id.strip_prefix("open_pages_")
+            && let Some(bvid) = wbi::normalize_bvid(raw_bv)
+        {
+            return Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::UgcPages { bvid },
+            );
+        }
+
+        if let Some(rest) = action_id.strip_prefix("open_season_")
+            && let Some((mid_s, sid_s)) = rest.split_once('_')
+            && let (Ok(mid), Ok(season_id)) = (mid_s.parse::<u64>(), sid_s.parse::<u64>())
+            && season_id > 0
+        {
+            let bvid_hint = match wbi::parse_target(entry_id) {
+                Some(BiliTarget::Bvid { bvid, .. } | BiliTarget::UgcPart { bvid, .. }) => {
+                    Some(bvid)
+                }
+                _ => None,
+            };
+            return Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::UgcSeason {
+                    mid,
+                    season_id,
+                    bvid_hint,
+                },
+            );
+        }
+
+        if action_id == "open_directory" {
+            return self.inspect_entry_directory(
+                state,
+                source_id,
+                parent_folder_id,
+                entry_id,
+                host,
+            );
+        }
+
+        Vec::new()
+    }
+
+    fn open_child_or_root_node(
+        source_id: &str,
+        parent_folder_id: Option<&str>,
+        node: FolderNode,
+    ) -> Vec<HostCommand> {
+        let shorthand = FolderRoute::shorthand(node.clone()).encode();
+        let target_source = library::preferred_source_for_folder(&shorthand, source_id);
+        let folder_id = if target_source == source_id
+            && let Some(parent) = parent_folder_id.and_then(FolderRoute::decode)
+        {
+            parent.child(node.clone(), node.default_label()).encode()
+        } else {
+            shorthand
+        };
+        Self::open_folder_commands(target_source, Some(folder_id))
+    }
+
+    fn inspect_entry_directory(
+        &self,
+        state: &mut WindowState,
+        source_id: &str,
+        parent_folder_id: Option<&str>,
+        entry_id: &str,
+        host: &mut impl Host,
+    ) -> Vec<HostCommand> {
+        if let Some(route) = FolderRoute::decode(entry_id) {
+            let target_source =
+                library::preferred_source_for_folder(route.raw_folder_id(), source_id);
+            return Self::open_folder_commands(
+                target_source,
+                Some(route.raw_folder_id().to_owned()),
+            );
+        }
+
+        let Some(target) = wbi::parse_target(entry_id) else {
+            return vec![ui::toast("无法识别该条目所属的合集或目录")];
+        };
+
+        match target {
+            BiliTarget::CheeseSeason(season_id) => Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::CheeseSeason { season_id },
+            ),
+            BiliTarget::CheeseEpisode(ep_id) => {
+                if let Some(cached) = self.lookup_cheese_by_ep(ep_id)
+                    && let Some(season_id) = cached
+                        .pointer("/data/season_id")
+                        .or_else(|| cached.pointer("/result/season_id"))
+                        .and_then(serde_json::Value::as_u64)
+                        .filter(|&s| s > 0)
+                {
+                    return Self::open_child_or_root_node(
+                        source_id,
+                        parent_folder_id,
+                        FolderNode::CheeseSeason { season_id },
+                    );
+                }
+                match self.start_http(
+                    state,
+                    "GET",
+                    cheese::cheese_season_v2_url_by_ep(ep_id),
+                    true,
+                    None,
+                    HttpFlow::InspectDirectory {
+                        source_id: source_id.into(),
+                        parent_folder_id: parent_folder_id.map(str::to_owned),
+                        kind: InspectDirectoryKind::CheeseEp,
+                    },
+                    host,
+                ) {
+                    Ok(()) => Vec::new(),
+                    Err(e) => vec![ui::toast(format!("无法查询课程目录：{}", error_message(e)))],
+                }
+            }
+            BiliTarget::Season(season_id) => Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::PgcSeason { season_id },
+            ),
+            BiliTarget::Episode(ep_id) => {
+                if let Some(cached) = self.lookup_season_by_ep(ep_id)
+                    && let Some(season_id) = cached
+                        .pointer("/result/season_id")
+                        .or_else(|| cached.pointer("/data/season_id"))
+                        .and_then(serde_json::Value::as_u64)
+                        .filter(|&s| s > 0)
+                {
+                    return Self::open_child_or_root_node(
+                        source_id,
+                        parent_folder_id,
+                        FolderNode::PgcSeason { season_id },
+                    );
+                }
+                match self.start_http(
+                    state,
+                    "GET",
+                    format!("https://api.bilibili.com/pgc/view/web/season?ep_id={ep_id}"),
+                    true,
+                    None,
+                    HttpFlow::InspectDirectory {
+                        source_id: source_id.into(),
+                        parent_folder_id: parent_folder_id.map(str::to_owned),
+                        kind: InspectDirectoryKind::PgcEp,
+                    },
+                    host,
+                ) {
+                    Ok(()) => Vec::new(),
+                    Err(e) => vec![ui::toast(format!("无法查询番剧目录：{}", error_message(e)))],
+                }
+            }
+            BiliTarget::Bvid { bvid, .. } | BiliTarget::UgcPart { bvid, .. } => {
+                if let Some(cached) = self.lookup_view_json(&bvid)
+                    && let Some(shorthand) = playback::directory_folder_from_view(&cached)
+                    && let Some(route) = FolderRoute::decode(&shorthand)
+                {
+                    return Self::open_child_or_root_node(
+                        source_id,
+                        parent_folder_id,
+                        route.leaf().clone(),
+                    );
+                }
+                match self.start_http(
+                    state,
+                    "GET",
+                    format!(
+                        "https://api.bilibili.com/x/web-interface/view?bvid={}",
+                        wbi::encode_query_component(&bvid)
+                    ),
+                    true,
+                    None,
+                    HttpFlow::InspectDirectory {
+                        source_id: source_id.into(),
+                        parent_folder_id: parent_folder_id.map(str::to_owned),
+                        kind: InspectDirectoryKind::Ugc,
+                    },
+                    host,
+                ) {
+                    Ok(()) => Vec::new(),
+                    Err(e) => vec![ui::toast(format!(
+                        "无法查询视频所属合集：{}",
+                        error_message(e)
+                    ))],
+                }
+            }
+            BiliTarget::Aid { aid, .. } => match self.start_http(
+                state,
+                "GET",
+                format!("https://api.bilibili.com/x/web-interface/view?aid={aid}"),
+                true,
+                None,
+                HttpFlow::InspectDirectory {
+                    source_id: source_id.into(),
+                    parent_folder_id: parent_folder_id.map(str::to_owned),
+                    kind: InspectDirectoryKind::Ugc,
+                },
+                host,
+            ) {
+                Ok(()) => Vec::new(),
+                Err(e) => vec![ui::toast(format!(
+                    "无法查询视频所属合集：{}",
+                    error_message(e)
+                ))],
+            },
+            BiliTarget::UgcSeason {
+                mid,
+                season_id,
+                bvid_hint,
+                section_id,
+            } => {
+                let node = match section_id {
+                    Some(sec_id) => FolderNode::UgcSeasonSection {
+                        mid,
+                        season_id,
+                        section_id: sec_id,
+                        bvid_hint,
+                    },
+                    None => FolderNode::UgcSeason {
+                        mid,
+                        season_id,
+                        bvid_hint,
+                    },
+                };
+                Self::open_child_or_root_node(source_id, parent_folder_id, node)
+            }
+            BiliTarget::Series { mid, series_id } => Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::Series { mid, series_id },
+            ),
+            BiliTarget::FavFolder { media_id } => Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::FavFolder { media_id },
+            ),
+            BiliTarget::Watchlater => {
+                Self::open_child_or_root_node(source_id, parent_folder_id, FolderNode::Watchlater)
+            }
+            BiliTarget::Space { mid } => Self::open_child_or_root_node(
+                source_id,
+                parent_folder_id,
+                FolderNode::Space { mid },
+            ),
+            BiliTarget::LiveRoom(_) | BiliTarget::ShortUrl(_) => {
+                vec![ui::toast("直播间或短链接没有可展开的目录")]
+            }
+        }
     }
 
     fn start_qr(&self, state: &mut WindowState, host: &mut impl Host) -> Vec<HostCommand> {
@@ -263,22 +586,41 @@ impl BilibiliPlugin {
                     .map(String::as_str)
                     .unwrap_or("")
                     .trim();
-                if wbi::parse_target(target).is_none() {
-                    return Ok(vec![ui::toast(
-                        "请输入有效的 BV / av / ep / 直播间号或链接",
-                    )]);
+                if let Some(parsed) = wbi::parse_target(target) {
+                    let source_id = match parsed {
+                        BiliTarget::CheeseSeason(_) | BiliTarget::CheeseEpisode(_) => "cheese",
+                        BiliTarget::Season(_) | BiliTarget::Episode(_) => "bangumi",
+                        BiliTarget::LiveRoom(_) => "live",
+                        BiliTarget::FavFolder { .. } | BiliTarget::Watchlater => "favorites",
+                        _ => "recommend",
+                    };
+                    return Ok(vec![
+                        HostCommand::OpenSourceEntry {
+                            source_id: source_id.into(),
+                            entry_id: target.to_owned(),
+                            variant: None,
+                            title: None,
+                        },
+                        HostCommand::CloseModal {
+                            id: Some("bili.open_target".into()),
+                        },
+                    ]);
                 }
-                Ok(vec![
-                    HostCommand::OpenSourceEntry {
-                        source_id: "recommend".into(),
-                        entry_id: target.to_owned(),
-                        variant: None,
-                        title: None,
-                    },
-                    HostCommand::CloseModal {
+                if let Some(route) = FolderRoute::decode(target) {
+                    let source_id =
+                        library::preferred_source_for_folder(route.raw_folder_id(), "recommend");
+                    let mut cmds = Self::open_folder_commands(
+                        source_id,
+                        Some(route.raw_folder_id().to_owned()),
+                    );
+                    cmds.push(HostCommand::CloseModal {
                         id: Some("bili.open_target".into()),
-                    },
-                ])
+                    });
+                    return Ok(cmds);
+                }
+                Ok(vec![ui::toast(
+                    "请输入有效的 BV / av / ep / 课堂 / 合集 / 播单 / UP主或链接",
+                )])
             }
             _ => Ok(Vec::new()),
         }

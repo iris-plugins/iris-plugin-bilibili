@@ -1,5 +1,6 @@
-//! Media enhancement helpers: CID lookup, danmaku windowing, WBI-signed `/x/player/wbi/v2`,
-//! and sequential BCC -> WebVTT subtitle artifact staging.
+//! Media enhancement helpers: CID lookup (UGC, Bangumi, Collections, and B站课堂 Cheese),
+//! danmaku windowing, WBI-signed `/x/player/wbi/v2` (`bvid` or `aid` + `cid`), and
+//! sequential BCC -> WebVTT subtitle artifact staging.
 
 use crate::{
     BilibiliPlugin, HttpFlow, PendingSubtitleArtifact, WindowState,
@@ -24,13 +25,29 @@ const MAX_CID_CACHE: usize = 256;
 
 pub(crate) type CidInfo = (String, u64, u64);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CidRecord {
+    pub bvid: String,
+    pub aid: u64,
+    pub cid: u64,
+    pub ep_id: Option<u64>,
+    pub season_id: Option<u64>,
+    pub is_cheese: bool,
+}
+
+impl CidRecord {
+    pub(crate) fn into_tuple(self) -> CidInfo {
+        (self.bvid, self.aid, self.cid)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct CidCache {
-    pub(crate) entries: VecDeque<(String, CidInfo)>,
+    pub(crate) entries: VecDeque<(String, CidRecord)>,
 }
 
 impl CidCache {
-    pub(crate) fn insert(&mut self, key: String, val: CidInfo) {
+    pub(crate) fn insert(&mut self, key: String, val: CidRecord) {
         if key.is_empty() {
             return;
         }
@@ -41,7 +58,7 @@ impl CidCache {
         self.entries.push_back((key, val));
     }
 
-    pub(crate) fn get(&self, key: &str) -> Option<&CidInfo> {
+    pub(crate) fn get(&self, key: &str) -> Option<&CidRecord> {
         self.entries
             .iter()
             .rev()
@@ -54,7 +71,7 @@ impl CidCache {
 }
 
 impl BilibiliPlugin {
-    pub(super) fn lookup_playing_cid(&self, uri: &str) -> Option<(String, u64, u64)> {
+    pub(crate) fn lookup_playing_record(&self, uri: &str) -> Option<CidRecord> {
         if let Some((source_id, entry_id)) = wbi::parse_plugin_uri(uri) {
             let scoped = format!("{source_id}/{}", entry_id.trim_start_matches('/'));
             if let Some(found) = self.cid_lookup.get(&scoped) {
@@ -69,13 +86,43 @@ impl BilibiliPlugin {
                 if let Some(aid_s) = vid.strip_prefix("av")
                     && let Ok(aid) = aid_s.parse::<u64>()
                 {
-                    return Some((String::new(), aid, cid));
+                    return Some(CidRecord {
+                        bvid: String::new(),
+                        aid,
+                        cid,
+                        ep_id: None,
+                        season_id: None,
+                        is_cheese: false,
+                    });
                 }
-                return Some((vid.to_owned(), 0, cid));
+                return Some(CidRecord {
+                    bvid: vid.to_owned(),
+                    aid: 0,
+                    cid,
+                    ep_id: None,
+                    season_id: None,
+                    is_cheese: false,
+                });
+            }
+            if let Some(wbi::BiliTarget::CheeseEpisode(ep_id)) = wbi::parse_target(&entry_id)
+                && let Some((aid, cid, season_id)) = self.lookup_cheese_ep_ids(ep_id)
+            {
+                return Some(CidRecord {
+                    bvid: String::new(),
+                    aid,
+                    cid,
+                    ep_id: Some(ep_id),
+                    season_id,
+                    is_cheese: true,
+                });
             }
             return None;
         }
         self.cid_lookup.get(uri).cloned()
+    }
+
+    pub(super) fn lookup_playing_cid(&self, uri: &str) -> Option<(String, u64, u64)> {
+        self.lookup_playing_record(uri).map(CidRecord::into_tuple)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -98,6 +145,9 @@ impl BilibiliPlugin {
             HttpFlow::DanmakuXml { media, cid },
             host,
         );
+        if bvid.is_empty() && aid == 0 {
+            return Vec::new();
+        }
         if self.wbi.mixin().is_none() {
             state.needs_wbi_player_v2 = true;
             let _ = self.ensure_nav_in_flight(state, host);
@@ -119,6 +169,9 @@ impl BilibiliPlugin {
         host: &mut impl Host,
         now_secs: u64,
     ) -> Vec<HostCommand> {
+        if bvid.is_empty() && aid == 0 {
+            return Vec::new();
+        }
         let mut params = vec![("cid", cid.to_string())];
         if !bvid.is_empty() {
             params.push(("bvid", bvid.to_owned()));
@@ -297,28 +350,44 @@ impl BilibiliPlugin {
         }
     }
 
-    pub(super) fn remember_cid(
+    pub(crate) fn remember_cid(
         &mut self,
         state: &mut WindowState,
         meta: &VideoMeta,
         requested_entry_id: &str,
     ) {
-        let val = (meta.bvid.clone(), meta.aid, meta.cid);
-        state.last_resolved_cid = Some(val.clone());
+        let rec = CidRecord {
+            bvid: meta.bvid.clone(),
+            aid: meta.aid,
+            cid: meta.cid,
+            ep_id: meta.ep_id,
+            season_id: meta.season_id,
+            is_cheese: meta.is_cheese,
+        };
+        state.last_resolved_cid = Some((meta.bvid.clone(), meta.aid, meta.cid));
         state.stash_now_playing(crate::library::NowPlaying::from_meta(meta));
+        let cheese_ep_key = if meta.is_cheese {
+            meta.ep_id.map(|ep| format!("cheese:ep:{ep}"))
+        } else {
+            None
+        };
         for key in [
-            meta.entry_id.as_str(),
-            meta.bvid.as_str(),
-            requested_entry_id,
-        ] {
+            Some(meta.entry_id.as_str()),
+            (!meta.bvid.is_empty()).then_some(meta.bvid.as_str()),
+            cheese_ep_key.as_deref(),
+            Some(requested_entry_id),
+        ]
+        .into_iter()
+        .flatten()
+        {
             if key.is_empty() {
                 continue;
             }
-            self.cid_lookup.insert(key.to_owned(), val.clone());
+            self.cid_lookup.insert(key.to_owned(), rec.clone());
             if !meta.source_id.is_empty() {
                 let clean = key.trim_start_matches('/');
                 self.cid_lookup
-                    .insert(format!("{}/{clean}", meta.source_id), val.clone());
+                    .insert(format!("{}/{clean}", meta.source_id), rec.clone());
             }
         }
     }

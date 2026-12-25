@@ -1,5 +1,5 @@
 //! Bilibili (`community.bilibili`) Wasm sandbox plugin for Iris (Protocol 2 / ABI 2),
-//! referencing `CKopoer/BiliSail`'s Web/WBI/Passport/PGC/Live/Danmaku APIs.
+//! referencing `CKopoer/BiliSail`'s Web/WBI/Passport/PGC/PUGV/Live/Danmaku APIs.
 
 mod account_lifecycle;
 mod actions;
@@ -25,6 +25,7 @@ use iris_plugin_sdk::{
         v2::{
             ErrorCode, Generation, HostCommand, HostEvent, Id,
             enhance::OverlayWindow,
+            source::PlaylistEntry,
             task::{CredentialBucket, Task},
             task_result::StoreRead,
         },
@@ -35,12 +36,14 @@ use iris_plugin_sdk::{
     source::source_error,
 };
 use playback::VideoMeta;
+use route::{FolderNode, FolderRoute};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use wbi::BiliTarget;
+use wbi::{BiliTarget, PlayHint};
 
 const MAX_BVID_CID_CACHE: usize = 256;
 const MAX_VIEW_CACHE: usize = 24;
 const MAX_SEASON_CACHE: usize = 12;
+const MAX_CHEESE_CACHE: usize = 12;
 const PROGRESS_SAVE_STEP_SECS: f64 = 15.0;
 const HEARTBEAT_STEP_SECS: u64 = 30;
 
@@ -72,6 +75,35 @@ pub(crate) struct ParallelResolve {
     pub play_json: Option<Value>,
     pub play_in_flight: bool,
     pub play_needs_wbi_retry: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum CollectionDirTemplate {
+    Series { mid: u64, series_id: u64 },
+    Fixed(String),
+}
+
+impl CollectionDirTemplate {
+    pub(crate) fn resolve(&self, discovered_mid: Option<u64>) -> String {
+        match self {
+            Self::Series { mid, series_id } => {
+                let effective_mid = if *mid > 0 {
+                    *mid
+                } else {
+                    discovered_mid.unwrap_or(0)
+                };
+                format!("series:{effective_mid}:{series_id}")
+            }
+            Self::Fixed(fid) => fid.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum InspectDirectoryKind {
+    Ugc,
+    PgcEp,
+    CheeseEp,
 }
 
 pub(crate) enum HttpFlow {
@@ -111,6 +143,11 @@ pub(crate) enum HttpFlow {
         requested_entry_id: String,
         cid: Option<u64>,
         page: usize,
+        target_section: Option<u64>,
+        hint: PlayHint,
+        prefer_season_start: bool,
+        playlist_override: Option<Vec<PlaylistEntry>>,
+        directory_override: Option<String>,
         variant: Option<String>,
     },
     ResolveSeason {
@@ -118,7 +155,45 @@ pub(crate) enum HttpFlow {
         source_id: String,
         requested_entry_id: String,
         target_ep: Option<u64>,
+        target_section: Option<u64>,
         variant: Option<String>,
+    },
+    ResolveCheeseSeason {
+        request_id: Id,
+        source_id: String,
+        requested_entry_id: String,
+        season_id: Option<u64>,
+        target_ep: Option<u64>,
+        target_section: Option<u64>,
+        variant: Option<String>,
+    },
+    ResolveCheesePlay {
+        request_id: Id,
+        requested_entry_id: String,
+        ep_id: u64,
+        meta: Box<VideoMeta>,
+        variant: Option<String>,
+    },
+    ResolveSeasonArchives {
+        request_id: Id,
+        source_id: String,
+        requested_entry_id: String,
+        target_section: Option<u64>,
+        hint: PlayHint,
+        variant: Option<String>,
+    },
+    ResolveCollectionList {
+        request_id: Id,
+        source_id: String,
+        requested_entry_id: String,
+        directory_template: CollectionDirTemplate,
+        hint: PlayHint,
+        variant: Option<String>,
+    },
+    InspectDirectory {
+        source_id: String,
+        parent_folder_id: Option<String>,
+        kind: InspectDirectoryKind,
     },
     ResolveVodPlay {
         request_id: Id,
@@ -230,6 +305,8 @@ pub struct BilibiliPlugin {
     pub(crate) view_cache: VecDeque<(String, Value)>,
     /// Cached `/pgc/view/web/season` JSON keyed by `season_id` (plus episode lookup) for instant episode switches.
     pub(crate) season_cache: VecDeque<(u64, Value)>,
+    /// Cached `/pugv/view/web/season/v2` JSON keyed by `season_id` for instant B站课堂 lesson/variant switches.
+    pub(crate) cheese_cache: VecDeque<(u64, Value)>,
     /// Cloud watch progress from `/x/web-interface/history/cursor` (`key -> (cid, pos, dur, view_at)`).
     pub(crate) cloud_progress: BTreeMap<String, (u64, u64, u64, u64)>,
     synced_sources_auth: Option<bool>,
@@ -370,6 +447,7 @@ impl BilibiliPlugin {
     pub(crate) fn clear_resolve_caches(&mut self) {
         self.view_cache.clear();
         self.season_cache.clear();
+        self.cheese_cache.clear();
         self.cloud_progress.clear();
     }
 
@@ -415,6 +493,33 @@ impl BilibiliPlugin {
         self.bvid_cid_cache.push_back((bvid.to_owned(), cid));
     }
 
+    pub(crate) fn harvest_ugc_season_cids(&mut self, view_json: &Value) {
+        let Some(sections) = view_json
+            .pointer("/data/ugc_season/sections")
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        for sec in sections {
+            let Some(eps) = sec.get("episodes").and_then(Value::as_array) else {
+                continue;
+            };
+            for ep in eps {
+                let Some(bvid) = ep.get("bvid").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(cid) = ep
+                    .get("cid")
+                    .or_else(|| ep.pointer("/page/cid"))
+                    .and_then(Value::as_u64)
+                    .filter(|&c| c > 0)
+                {
+                    self.cache_bvid_cid(bvid, cid);
+                }
+            }
+        }
+    }
+
     pub(crate) fn lookup_bvid_cid(&self, bvid: &str) -> Option<u64> {
         self.bvid_cid_cache
             .iter()
@@ -426,6 +531,7 @@ impl BilibiliPlugin {
         if bvid.is_empty() {
             return;
         }
+        self.harvest_ugc_season_cids(&json);
         self.view_cache.retain(|(k, _)| k != bvid);
         while self.view_cache.len() >= MAX_VIEW_CACHE {
             self.view_cache.pop_front();
@@ -464,19 +570,115 @@ impl BilibiliPlugin {
     }
 
     pub(crate) fn lookup_season_by_ep(&self, ep_id: u64) -> Option<Value> {
+        let matches_ep = |e: &Value| {
+            e.get("ep_id")
+                .or_else(|| e.get("id"))
+                .and_then(Value::as_u64)
+                == Some(ep_id)
+        };
         self.season_cache.iter().rev().find_map(|(_, v)| {
-            let eps = v
-                .pointer("/result/episodes")
-                .or_else(|| v.pointer("/data/episodes"))
-                .and_then(Value::as_array)?;
-            let found = eps.iter().any(|e| {
-                e.get("ep_id")
-                    .or_else(|| e.get("id"))
-                    .and_then(Value::as_u64)
-                    == Some(ep_id)
-            });
-            found.then(|| v.clone())
+            let root = v.get("result").or_else(|| v.get("data"))?;
+            let in_main = root
+                .get("episodes")
+                .and_then(Value::as_array)
+                .is_some_and(|eps| eps.iter().any(matches_ep));
+            let in_section = !in_main
+                && root
+                    .get("section")
+                    .and_then(Value::as_array)
+                    .is_some_and(|secs| {
+                        secs.iter().any(|s| {
+                            s.get("episodes")
+                                .and_then(Value::as_array)
+                                .is_some_and(|eps| eps.iter().any(matches_ep))
+                        })
+                    });
+            (in_main || in_section).then(|| v.clone())
         })
+    }
+
+    pub(crate) fn cache_cheese_json(&mut self, json: Value) {
+        let season_id = json
+            .pointer("/data/season_id")
+            .or_else(|| json.pointer("/result/season_id"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if season_id == 0 {
+            return;
+        }
+        self.cheese_cache.retain(|(id, _)| *id != season_id);
+        while self.cheese_cache.len() >= MAX_CHEESE_CACHE {
+            self.cheese_cache.pop_front();
+        }
+        self.cheese_cache.push_back((season_id, json));
+    }
+
+    pub(crate) fn lookup_cheese_by_season(&self, season_id: u64) -> Option<Value> {
+        self.cheese_cache
+            .iter()
+            .rev()
+            .find_map(|(id, v)| (*id == season_id).then(|| v.clone()))
+    }
+
+    pub(crate) fn lookup_cheese_by_ep(&self, ep_id: u64) -> Option<Value> {
+        let matches_ep = |e: &Value| {
+            e.get("id")
+                .or_else(|| e.get("ep_id"))
+                .and_then(Value::as_u64)
+                == Some(ep_id)
+        };
+        self.cheese_cache.iter().rev().find_map(|(_, v)| {
+            let data = v.get("data").or_else(|| v.get("result"))?;
+            let in_sections = data
+                .get("sections")
+                .and_then(Value::as_array)
+                .is_some_and(|secs| {
+                    secs.iter().any(|s| {
+                        s.get("episodes")
+                            .and_then(Value::as_array)
+                            .is_some_and(|eps| eps.iter().any(matches_ep))
+                    })
+                });
+            let in_flat = !in_sections
+                && data
+                    .get("episodes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|eps| eps.iter().any(matches_ep));
+            (in_sections || in_flat).then(|| v.clone())
+        })
+    }
+
+    pub(crate) fn lookup_cheese_ep_ids(&self, ep_id: u64) -> Option<(u64, u64, Option<u64>)> {
+        let json = self.lookup_cheese_by_ep(ep_id)?;
+        let data = json.get("data").or_else(|| json.get("result"))?;
+        let season_id = data
+            .get("season_id")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0);
+        let extract = |e: &Value| -> Option<(u64, u64, Option<u64>)> {
+            let id = e
+                .get("id")
+                .or_else(|| e.get("ep_id"))
+                .and_then(Value::as_u64)?;
+            if id != ep_id {
+                return None;
+            }
+            let aid = e.get("aid").and_then(Value::as_u64).unwrap_or(0);
+            let cid = e.get("cid").and_then(Value::as_u64).filter(|&c| c > 0)?;
+            Some((aid, cid, season_id))
+        };
+        if let Some(secs) = data.get("sections").and_then(Value::as_array) {
+            for sec in secs {
+                if let Some(eps) = sec.get("episodes").and_then(Value::as_array)
+                    && let Some(found) = eps.iter().find_map(extract)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        data.get("episodes")
+            .and_then(Value::as_array)
+            .and_then(|eps| eps.iter().find_map(extract))
     }
 
     pub(crate) fn start_http_post(
@@ -587,11 +789,25 @@ impl BilibiliPlugin {
             return;
         }
         let aid = np.aid;
+        let is_cheese = np.is_cheese;
+        let cheese_sid = np.season_id;
+        let cheese_epid = np.ep_id;
         np.last_heartbeat_secs = Some(pos_secs);
-        let body = format!(
-            "aid={aid}&cid={cid}&played_time={pos_secs}&csrf={}",
-            wbi::encode_query_component(&self.session.bili_jct)
-        );
+        let csrf = wbi::encode_query_component(&self.session.bili_jct);
+        let body = if is_cheese {
+            let mut form = format!(
+                "aid={aid}&cid={cid}&type=10&sub_type=0&played_time={pos_secs}&csrf={csrf}"
+            );
+            if let Some(sid) = cheese_sid.filter(|&s| s > 0) {
+                form.push_str(&format!("&sid={sid}"));
+            }
+            if let Some(epid) = cheese_epid.filter(|&e| e > 0) {
+                form.push_str(&format!("&epid={epid}"));
+            }
+            form
+        } else {
+            format!("aid={aid}&cid={cid}&played_time={pos_secs}&csrf={csrf}")
+        };
         let _ = self.start_http_post(
             state,
             "https://api.bilibili.com/x/click-interface/web/heartbeat".into(),
@@ -614,6 +830,42 @@ impl BilibiliPlugin {
         ui::window_commands(&self.session, &self.prefs, state)
     }
 
+    fn headers_for_http(&self, url: &str, flow: &HttpFlow) -> Vec<(String, String)> {
+        if matches!(flow, HttpFlow::SubtitleBcc { .. }) {
+            return self.session.media_headers(false);
+        }
+        let referer = match flow {
+            HttpFlow::ResolveCheeseSeason {
+                season_id,
+                target_ep,
+                ..
+            } => {
+                if let Some(ep) = target_ep {
+                    cheese::cheese_referer_ep(*ep)
+                } else if let Some(ss) = season_id {
+                    cheese::cheese_referer_season(*ss)
+                } else {
+                    "https://www.bilibili.com/cheese/".into()
+                }
+            }
+            HttpFlow::ResolveCheesePlay { ep_id, .. } => cheese::cheese_referer_ep(*ep_id),
+            _ if url.contains("/pugv/") => "https://www.bilibili.com/cheese/".into(),
+            _ if url.contains("/web-space/") || url.contains("/x/space/") => {
+                "https://space.bilibili.com/".into()
+            }
+            _ if url.contains("/wbi/search/") => "https://search.bilibili.com/".into(),
+            _ => auth::REFERER.into(),
+        };
+        let mut headers = self.session.api_headers();
+        for (k, v) in &mut headers {
+            if k.eq_ignore_ascii_case("referer") {
+                *v = referer;
+                break;
+            }
+        }
+        headers
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_http(
         &self,
@@ -628,11 +880,7 @@ impl BilibiliPlugin {
         if state.http_jobs.len() >= 6 {
             return Err(ErrorCode::Backpressure);
         }
-        let headers = if matches!(flow, HttpFlow::SubtitleBcc { .. }) {
-            self.session.media_headers(false)
-        } else {
-            self.session.api_headers()
-        };
+        let headers = self.headers_for_http(&url, &flow);
         let op = host.submit(&Task::HttpStart {
             method: method.into(),
             url: url.clone(),
@@ -747,14 +995,36 @@ impl BilibiliPlugin {
             } => Ok(self.begin_resolve_target(
                 state, request_id, &source_id, &entry_id, variant, host, now_secs,
             )),
-            HostEvent::ResolveUrl { request_id, url } => Ok(self.begin_resolve_target(
+            HostEvent::ResolveUrl { request_id, url } => {
+                let default_source = match wbi::parse_target(&url) {
+                    Some(BiliTarget::CheeseSeason(_) | BiliTarget::CheeseEpisode(_)) => "cheese",
+                    Some(BiliTarget::Season(_) | BiliTarget::Episode(_)) => "bangumi",
+                    Some(BiliTarget::LiveRoom(_)) => "live",
+                    Some(BiliTarget::FavFolder { .. } | BiliTarget::Watchlater) => "favorites",
+                    _ => "recommend",
+                };
+                Ok(self.begin_resolve_target(
+                    state,
+                    request_id,
+                    default_source,
+                    &url,
+                    None,
+                    host,
+                    now_secs,
+                ))
+            }
+            HostEvent::SourceEntryAction {
+                source_id,
+                folder_id,
+                entry_id,
+                action_id,
+            } => Ok(self.handle_source_entry_action(
                 state,
-                request_id,
-                "recommend",
-                &url,
-                None,
+                &source_id,
+                folder_id.as_deref(),
+                &entry_id,
+                &action_id,
                 host,
-                now_secs,
             )),
             HostEvent::MediaOpened { snapshot, .. } => {
                 self.save_watch_progress(state, host, now_secs, true);
@@ -937,15 +1207,81 @@ impl BilibiliPlugin {
         host: &mut impl Host,
         now_secs: u64,
     ) -> Vec<HostCommand> {
-        let Some(target) = wbi::parse_target(raw_target) else {
+        let requested_entry_id = raw_target.to_owned();
+
+        // Check section-scoped `FolderRoute` targets first so `section_id` is preserved losslessly
+        // when clicking the inline `Play` button on a `playable_folder` subsection row!
+        let unwrapped_raw = wbi::parse_plugin_uri(raw_target)
+            .map(|(_, entry)| entry)
+            .unwrap_or_else(|| raw_target.trim().to_owned());
+        if let Some(route) = FolderRoute::decode(&unwrapped_raw) {
+            match route.leaf() {
+                FolderNode::PgcSection {
+                    season_id,
+                    section_id,
+                } => {
+                    return self.begin_resolve_pgc_season(
+                        state,
+                        request_id,
+                        source_id,
+                        requested_entry_id,
+                        Some(*season_id),
+                        None,
+                        Some(*section_id),
+                        variant,
+                        host,
+                        now_secs,
+                    );
+                }
+                FolderNode::CheeseSection {
+                    season_id,
+                    section_id,
+                } => {
+                    return self.begin_resolve_cheese(
+                        state,
+                        request_id,
+                        source_id,
+                        requested_entry_id,
+                        Some(*season_id),
+                        None,
+                        Some(*section_id),
+                        variant,
+                        host,
+                    );
+                }
+                FolderNode::UgcSeasonSection {
+                    mid,
+                    season_id,
+                    section_id,
+                    bvid_hint,
+                } => {
+                    return self.begin_resolve_ugc_season(
+                        state,
+                        request_id,
+                        source_id,
+                        requested_entry_id,
+                        *mid,
+                        *season_id,
+                        bvid_hint.clone(),
+                        Some(*section_id),
+                        PlayHint::default(),
+                        variant,
+                        host,
+                        now_secs,
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        let Some((target, hint)) = wbi::parse_target_with_hint(raw_target) else {
             return vec![source_error(
                 request_id,
-                "无法识别该哔哩哔哩视频/番剧/直播地址",
+                "无法识别该哔哩哔哩视频/番剧/课堂/合集/直播地址",
                 SourceErrorKind::NotFound,
                 None,
             )];
         };
-        let requested_entry_id = raw_target.to_owned();
         let target = match target {
             BiliTarget::UgcPart { bvid, cid } => BiliTarget::Bvid {
                 bvid,
@@ -954,6 +1290,7 @@ impl BilibiliPlugin {
             },
             other => other,
         };
+
         match target {
             BiliTarget::UgcPart { .. } => unreachable!(),
             BiliTarget::Bvid { bvid, cid, page } => {
@@ -988,6 +1325,11 @@ impl BilibiliPlugin {
                         requested_entry_id: requested_entry_id.clone(),
                         cid,
                         page,
+                        target_section: None,
+                        hint: PlayHint::default(),
+                        prefer_season_start: false,
+                        playlist_override: None,
+                        directory_override: None,
                         variant: variant.clone(),
                     },
                     host,
@@ -1059,6 +1401,11 @@ impl BilibiliPlugin {
                         requested_entry_id,
                         cid,
                         page,
+                        target_section: None,
+                        hint: PlayHint::default(),
+                        prefer_season_start: false,
+                        playlist_override: None,
+                        directory_override: None,
                         variant,
                     },
                     host,
@@ -1074,88 +1421,131 @@ impl BilibiliPlugin {
                     Vec::new()
                 }
             }
-            BiliTarget::Episode(ep_id) => {
-                if let Some(cached) = self.lookup_season_by_ep(ep_id)
-                    && let Ok(meta) = playback::parse_pgc_season(&cached, Some(ep_id), source_id)
-                {
-                    return self.request_vod_playurl(
-                        state,
+            BiliTarget::Episode(ep_id) => self.begin_resolve_pgc_season(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                None,
+                Some(ep_id),
+                None,
+                variant,
+                host,
+                now_secs,
+            ),
+            BiliTarget::Season(season_id) => self.begin_resolve_pgc_season(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                Some(season_id),
+                None,
+                None,
+                variant,
+                host,
+                now_secs,
+            ),
+            BiliTarget::CheeseSeason(season_id) => self.begin_resolve_cheese(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                Some(season_id),
+                None,
+                None,
+                variant,
+                host,
+            ),
+            BiliTarget::CheeseEpisode(ep_id) => self.begin_resolve_cheese(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                None,
+                Some(ep_id),
+                None,
+                variant,
+                host,
+            ),
+            BiliTarget::UgcSeason {
+                mid,
+                season_id,
+                bvid_hint,
+                section_id,
+            } => self.begin_resolve_ugc_season(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                mid,
+                season_id,
+                bvid_hint,
+                section_id,
+                hint,
+                variant,
+                host,
+                now_secs,
+            ),
+            BiliTarget::Series { mid, series_id } => self.begin_resolve_collection_list(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                format!(
+                    "https://api.bilibili.com/x/v2/medialist/resource/list?type=5&biz_id={series_id}&otype=2&ps=50&direction=false&desc=true&sort_field=1&tid=0&with_current=false"
+                ),
+                CollectionDirTemplate::Series { mid, series_id },
+                hint,
+                variant,
+                host,
+            ),
+            BiliTarget::FavFolder { media_id } => self.begin_resolve_collection_list(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                format!(
+                    "https://api.bilibili.com/x/v3/fav/resource/list?media_id={media_id}&pn=1&ps=20&platform=web"
+                ),
+                CollectionDirTemplate::Fixed(format!("fav:{media_id}")),
+                hint,
+                variant,
+                host,
+            ),
+            BiliTarget::Watchlater => {
+                if !self.session.is_authenticated() {
+                    return vec![source_error(
                         request_id,
-                        requested_entry_id,
-                        meta,
-                        variant,
-                        false,
-                        host,
-                        now_secs,
-                    );
+                        "请先登录哔哩哔哩账号以播放稍后再看列表",
+                        SourceErrorKind::Auth,
+                        None,
+                    )];
                 }
-                let res = self.start_http(
+                self.begin_resolve_collection_list(
                     state,
-                    "GET",
-                    format!("https://api.bilibili.com/pgc/view/web/season?ep_id={ep_id}"),
-                    true,
-                    Some(request_id),
-                    HttpFlow::ResolveSeason {
-                        request_id,
-                        source_id: source_id.into(),
-                        requested_entry_id,
-                        target_ep: Some(ep_id),
-                        variant,
-                    },
+                    request_id,
+                    source_id,
+                    requested_entry_id,
+                    "https://api.bilibili.com/x/v2/history/toview/web".into(),
+                    CollectionDirTemplate::Fixed("watchlater".into()),
+                    hint,
+                    variant,
                     host,
-                );
-                if let Err(e) = res {
-                    vec![source_error(
-                        request_id,
-                        format!("无法提交解析任务：{}", error_message(e)),
-                        SourceErrorKind::Network,
-                        None,
-                    )]
-                } else {
-                    Vec::new()
-                }
+                )
             }
-            BiliTarget::Season(season_id) => {
-                if let Some(cached) = self.lookup_season_by_id(season_id)
-                    && let Ok(meta) = playback::parse_pgc_season(&cached, None, source_id)
-                {
-                    return self.request_vod_playurl(
-                        state,
-                        request_id,
-                        requested_entry_id,
-                        meta,
-                        variant,
-                        false,
-                        host,
-                        now_secs,
-                    );
-                }
-                let res = self.start_http(
-                    state,
-                    "GET",
-                    format!("https://api.bilibili.com/pgc/view/web/season?season_id={season_id}"),
-                    true,
-                    Some(request_id),
-                    HttpFlow::ResolveSeason {
-                        request_id,
-                        source_id: source_id.into(),
-                        requested_entry_id,
-                        target_ep: None,
-                        variant,
-                    },
-                    host,
-                );
-                if let Err(e) = res {
-                    vec![source_error(
-                        request_id,
-                        format!("无法提交解析任务：{}", error_message(e)),
-                        SourceErrorKind::Network,
-                        None,
-                    )]
-                } else {
-                    Vec::new()
-                }
-            }
+            BiliTarget::Space { mid } => self.begin_resolve_collection_list(
+                state,
+                request_id,
+                source_id,
+                requested_entry_id,
+                format!(
+                    "https://api.bilibili.com/x/v2/medialist/resource/list?type=1&biz_id={mid}&otype=2&ps=30&direction=false&desc=true&sort_field=1&tid=0&with_current=false"
+                ),
+                CollectionDirTemplate::Fixed(format!("space:{mid}")),
+                hint,
+                variant,
+                host,
+            ),
             BiliTarget::LiveRoom(room_id) => {
                 let res = self.start_http(
                     state,
@@ -1209,18 +1599,6 @@ impl BilibiliPlugin {
                     Vec::new()
                 }
             }
-            BiliTarget::CheeseSeason(_)
-            | BiliTarget::CheeseEpisode(_)
-            | BiliTarget::UgcSeason { .. }
-            | BiliTarget::Series { .. }
-            | BiliTarget::FavFolder { .. }
-            | BiliTarget::Watchlater
-            | BiliTarget::Space { .. } => vec![source_error(
-                request_id,
-                "该课堂或合集列表播放解析正在接入",
-                SourceErrorKind::NotFound,
-                None,
-            )],
         }
     }
 }

@@ -3,7 +3,7 @@
 //! - Sidebar panel: account and settings only. Browsing happens in Iris's browse page, where
 //!   the catalog sources show up as one row of tabs (「哔哩哔哩 · 推荐」 → 「推荐」); parts and
 //!   episodes are listed by the host from the resolved playlist.
-//! - Dock: a part / episode badge and a danmaku badge (Iris shows badges when the video is at
+//! - Dock: a part / episode / lesson badge and a danmaku badge (Iris shows badges when the video is at
 //!   least ~760 px wide) plus icon-only toolbar buttons (~620 px and wider).
 //! - Modals: only the login modal (QR code polled by a modal timer, or a pasted cookie), the
 //!   settings modal, and the direct-open shortcut modal.
@@ -27,12 +27,12 @@ use iris_plugin_sdk::{
     ui::{ModalBuilder, SectionBuilder, SidebarBuilder, StatusBadgeBuilder, ToolbarButtonBuilder},
 };
 
-const LOGIN_MODAL_WIDTH: f32 = 420.0;
+const LOGIN_MODAL_WIDTH: f32 = 440.0;
 const LOGIN_MODAL_MAX_HEIGHT: f32 = 720.0;
 const SETTINGS_MODAL_WIDTH: f32 = 520.0;
 const SETTINGS_MODAL_MAX_HEIGHT: f32 = 720.0;
 
-const SHORTCUT_HINT: &str = "在 Iris「设置 → 快捷键」里可以给哔哩哔哩命令（浏览、上一P / 下一P、弹幕）绑定按键，命令面板会显示每条命令的建议按键。";
+const SHORTCUT_HINT: &str = "在 Iris「设置 → 快捷键」里可以给哔哩哔哩命令（浏览、上一P / 下一P、打开合集/目录、弹幕）绑定按键，命令面板会显示每条命令的建议按键。";
 
 // ---------------------------------------------------------------------------
 // Window chrome: sidebar, dock badges, toolbar
@@ -156,7 +156,7 @@ fn account_section(session: &StoredSession) -> SectionBuilder {
     if !session.is_authenticated() {
         return section
             .label(
-                "登录后可以看 1080P 以上画质、关注动态、收藏夹和云端历史。",
+                "登录后可以看 1080P 以上画质、关注动态、收藏夹、订阅合集、稍后再看、已购课堂和云端历史。",
                 true,
                 false,
             )
@@ -200,11 +200,19 @@ fn account_section(session: &StoredSession) -> SectionBuilder {
         ])
 }
 
-/// "P" for multi-part videos, "集" for seasons, "个" for UGC collections.
+/// "节" for Cheese courses, "集" for PGC seasons, "P" for single multi-part videos, "个" for collections.
 fn unit_word(np: &NowPlaying) -> &'static str {
-    if np.is_pgc {
+    if np.is_cheese {
+        "节"
+    } else if np.is_pgc {
         "集"
-    } else if np.part_count > 1 && np.playlist.iter().all(|p| p.entry_id.starts_with("ugc:")) {
+    } else if np.part_count > 1
+        && np
+            .directory_folder_id
+            .as_deref()
+            .is_none_or(|d| d.starts_with("ugc:"))
+        && np.playlist.iter().all(|p| p.entry_id.starts_with("ugc:"))
+    {
         "P"
     } else {
         "个"
@@ -217,6 +225,7 @@ fn position_text(np: &NowPlaying) -> String {
     }
     match unit_word(np) {
         "P" => format!("P{} / {}", np.part_index, np.part_count),
+        "节" => format!("第 {} / {} 节", np.part_index, np.part_count),
         "集" => format!("第 {} / {} 集", np.part_index, np.part_count),
         _ => format!("{} / {}", np.part_index, np.part_count),
     }
@@ -414,21 +423,37 @@ fn qn_options(current: u32) -> Vec<SelectOption> {
 }
 
 pub(crate) fn build_target_modal() -> PluginModal {
-    ModalBuilder::new("bili.open_target", "打开哔哩哔哩视频 / 番剧 / 课堂 / 合集 / 直播")
-        .subtitle("支持 BV / av / ep / ss、cheese:ss / ep、合集 / 系列 / 收藏夹 / 稍后再看 / UP主空间与 bilibili.com 链接")
-        .width(LOGIN_MODAL_WIDTH)
-        .widget(Widget::Input {
-            id: "target".into(),
-            label: None,
-            value: String::new(),
-            placeholder: "BV1xx411c7mD / cheese:ss367705865 / watchlater / https://…".into(),
-            secret: false,
-            action_id: None,
-            visible_when: None,
-        })
-        .submit_label("播放")
-        .cancel_label("取消")
-        .build()
+    ModalBuilder::new(
+        "bili.open_target",
+        "打开哔哩哔哩视频 / 番剧 / 课堂 / 合集 / 播单 / 直播",
+    )
+    .subtitle(
+        "支持视频、番剧、B站课堂、合集与系列、收藏夹、稍后再看、UP主空间及 b23.tv 短链",
+    )
+    .width(LOGIN_MODAL_WIDTH)
+    .widget(note(vec![
+        plain_label("示例：BV1be41127ft?p=1 · ep693247 · live:6", true),
+        plain_label(
+            "课堂：cheese:ss367705865 · https://www.bilibili.com/cheese/play/ep2831410",
+            true,
+        ),
+        plain_label(
+            "合集/播单/UP主：space.bilibili.com/946974/lists/2046621 · watchlater · ml3466573969 · uid:946974",
+            true,
+        ),
+    ]))
+    .widget(Widget::Input {
+        id: "target".into(),
+        label: None,
+        value: String::new(),
+        placeholder: "BV1be41127ft / cheese/play/ss367705865 / watchlater / ml… / uid:…".into(),
+        secret: false,
+        action_id: None,
+        visible_when: None,
+    })
+    .submit_label("打开")
+    .cancel_label("取消")
+    .build()
 }
 
 // ---------------------------------------------------------------------------
@@ -626,7 +651,14 @@ fn compact_count(n: usize) -> String {
 }
 
 fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// One line of display text: control characters become spaces, bidi controls are dropped,
