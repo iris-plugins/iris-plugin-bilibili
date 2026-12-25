@@ -1,15 +1,24 @@
-//! Response parsers for Bilibili catalog, search, dynamic, favorites, bangumi, history, and live.
+//! Response parsers for Bilibili catalog, search, dynamic, favorites, collections,
+//! series, watchlater, UP spaces, bangumi, cheese delegation, history, and live.
 
 use super::{
     BrowseKind,
     cards::{
-        bangumi_filter, cover_resource, opt, parse_mm_ss, parse_search_item, parse_season_folder,
-        parse_video_card, strip_em,
+        action_copy_link, action_open_directory, action_open_space, bangumi_filter,
+        cheese_root_filter, compute_watched_ratio, cover_resource, favorites_filter,
+        format_watch_progress, matches_subfolder_query, opt, parse_cheese_cat_tab, parse_mm_ss,
+        parse_search_item, parse_season_folder, parse_video_card, parse_video_card_in_parent,
+        sanitize_filter_selection, search_order_filter, search_type_filter, strip_em,
     },
+    collections,
 };
-use crate::auth::sanitize_text;
+use crate::{
+    auth::sanitize_text,
+    cheese,
+    route::{FolderNode, FolderRoute, sanitize_badge},
+};
 use iris_plugin_sdk::api::{
-    SourceEntryKind,
+    SourceEntryKind, is_valid_id,
     v2::{
         WireU64,
         source::{SourceEntry, SourceFilter, SourcePage},
@@ -40,12 +49,13 @@ pub fn parse_browse_response(
     authenticated: bool,
 ) -> Result<SourcePage, String> {
     let code = json.get("code").and_then(Value::as_i64).unwrap_or(-1);
-    if code == -101 {
+    if code == -101 || code == -401 {
+        let route = kind.folder_route();
         return Ok(SourcePage {
-            breadcrumbs: Vec::new(),
+            breadcrumbs: route.map(FolderRoute::breadcrumbs).unwrap_or_default(),
             source_id: source_id.into(),
-            folder_id: None,
-            parent_id: None,
+            folder_id: route.and_then(FolderRoute::page_folder_id),
+            parent_id: route.and_then(FolderRoute::parent_id),
             title: "需要登录哔哩哔哩".into(),
             entries: Vec::new(),
             next_page: None,
@@ -54,13 +64,96 @@ pub fn parse_browse_response(
             filters: Vec::new(),
         });
     }
+
+    // Delegate Cheese (`哔哩哔哩 · 课堂`) pages directly so `wt-cheese` controls its own error messages.
+    match kind {
+        BrowseKind::CheeseRoot { tab, page_num } => {
+            let mut page = parse_cheese_root_response(
+                source_id,
+                tab.as_deref(),
+                *page_num,
+                json,
+                authenticated,
+            )?;
+            page.folder_id = None;
+            page.parent_id = None;
+            page.breadcrumbs.clear();
+            page.filters = vec![cheese_root_filter(tab.as_deref())];
+            finalize_source_page(&mut page)?;
+            return Ok(page);
+        }
+        BrowseKind::CheeseSearch { keyword, page_num } => {
+            let mut page =
+                match cheese::parse_cheese_search_page(source_id, keyword, *page_num, json) {
+                    Ok(p) => p,
+                    Err(e) if e.contains("尚未接入") => {
+                        if code != 0 {
+                            return Err(format_bili_api_error(code, json));
+                        }
+                        collections::fallback_cheese_search_page(
+                            source_id, keyword, *page_num, json,
+                        )?
+                    }
+                    Err(e) => return Err(e),
+                };
+            page.folder_id = None;
+            page.parent_id = None;
+            page.breadcrumbs.clear();
+            finalize_source_page(&mut page)?;
+            return Ok(page);
+        }
+        BrowseKind::CheeseFolder {
+            route,
+            page_num,
+            query,
+        } => {
+            let mut page =
+                parse_cheese_folder_response(source_id, route, *page_num, query.as_deref(), json)?;
+            page.folder_id = route.page_folder_id();
+            page.parent_id = route.parent_id();
+            if page.breadcrumbs.is_empty() {
+                let leaf = (!page.title.trim().is_empty()).then_some(page.title.as_str());
+                page.breadcrumbs = route.breadcrumbs_with_title(leaf);
+            }
+            finalize_source_page(&mut page)?;
+            return Ok(page);
+        }
+        BrowseKind::Search(spec) if spec.search_type == "cheese" => {
+            let mut page = match cheese::parse_cheese_search_page(
+                source_id,
+                &spec.keyword,
+                spec.page_num,
+                json,
+            ) {
+                Ok(p) => p,
+                Err(e) if e.contains("尚未接入") => {
+                    if code != 0 {
+                        return Err(format_bili_api_error(code, json));
+                    }
+                    collections::fallback_cheese_search_page(
+                        source_id,
+                        &spec.keyword,
+                        spec.page_num,
+                        json,
+                    )?
+                }
+                Err(e) => return Err(e),
+            };
+            page.folder_id = None;
+            page.parent_id = None;
+            page.breadcrumbs.clear();
+            page.filters = vec![search_type_filter(
+                source_id,
+                spec.explicit_search_type.as_deref(),
+            )];
+            finalize_source_page(&mut page)?;
+            return Ok(page);
+        }
+        _ => {}
+    }
+
     if code != 0 {
-        let msg = json
-            .get("message")
-            .or_else(|| json.get("msg"))
-            .and_then(Value::as_str)
-            .unwrap_or("请求失败");
-        return Err(format!("B站接口返回错误 ({code})：{msg}"));
+        return Err(format_bili_api_error(code, json));
     }
     let data = json
         .get("data")
@@ -71,8 +164,9 @@ pub fn parse_browse_response(
     let mut next_page = None;
     let mut folder_id = None;
     let mut parent_id = None;
+    let mut breadcrumbs = Vec::new();
     let mut filters = Vec::new();
-    let title;
+    let title: String;
 
     match kind {
         BrowseKind::Recommend { page_num } => {
@@ -90,54 +184,32 @@ pub fn parse_browse_response(
                 next_page = Some((page_num + 1).to_string());
             }
         }
-        BrowseKind::Search {
-            search_type,
-            order,
-            page_num,
-            keyword,
-        } => {
-            title = format!("搜索：{keyword}");
-            filters.push(SourceFilter {
-                required: false,
-                id: "search_type".into(),
-                label: "类型".into(),
-                selected: Some(search_type.clone()),
-                options: vec![
-                    opt("video", "视频"),
-                    opt("media_bangumi", "番剧"),
-                    opt("media_ft", "影视"),
-                    opt("live_room", "直播"),
-                ],
-            });
-            filters.push(SourceFilter {
-                required: false,
-                id: "order".into(),
-                label: "排序".into(),
-                selected: Some(order.clone()),
-                options: vec![
-                    opt("totalrank", "综合"),
-                    opt("click", "最多播放"),
-                    opt("pubdate", "最新发布"),
-                    opt("dm", "最多弹幕"),
-                ],
-            });
+        BrowseKind::Search(spec) => {
+            title = format!("搜索：{}", spec.keyword);
+            filters.push(search_type_filter(
+                source_id,
+                spec.explicit_search_type.as_deref(),
+            ));
+            if spec.search_type == "video" {
+                filters.push(search_order_filter(spec.explicit_order.as_deref()));
+            }
             let mut raw_count = 0usize;
             if let Some(items) = data.get("result").and_then(Value::as_array) {
                 raw_count = items.len();
                 for item in items {
-                    if let Some(entry) = parse_search_item(search_type, item) {
+                    if let Some(entry) = parse_search_item(&spec.search_type, item) {
                         entries.push(entry);
                     }
                 }
             }
             let num_pages = data.get("numPages").and_then(Value::as_u64).unwrap_or(1) as u32;
-            if *page_num < num_pages && raw_count > 0 {
-                next_page = Some((page_num + 1).to_string());
+            if spec.page_num < num_pages && raw_count > 0 {
+                next_page = Some((spec.page_num + 1).to_string());
             }
         }
         BrowseKind::Popular { tab, page_num } => {
             title = "B站 · 热门与排行".into();
-            filters.push(SourceFilter {
+            filters.push(sanitize_filter_selection(SourceFilter {
                 required: false,
                 id: "tab".into(),
                 label: "榜单".into(),
@@ -152,7 +224,7 @@ pub fn parse_browse_response(
                     opt("rank_188", "科技数码"),
                     opt("rank_181", "影视排行"),
                 ],
-            });
+            }));
             let mut raw_count = 0usize;
             if let Some(list) = data.get("list").and_then(Value::as_array) {
                 raw_count = list.len();
@@ -169,6 +241,7 @@ pub fn parse_browse_response(
         BrowseKind::Dynamic {
             page_num,
             prev_offset,
+            query,
         } => {
             title = "B站 · 关注动态".into();
             let mut last_item_id = None;
@@ -181,6 +254,10 @@ pub fn parse_browse_response(
                         .pointer("/modules/module_author/name")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let author_mid = item
+                        .pointer("/modules/module_author/mid")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
                     let pub_ts = item
                         .pointer("/modules/module_author/pub_ts")
                         .and_then(Value::as_u64)
@@ -198,7 +275,19 @@ pub fn parse_browse_response(
                                 None => author.to_owned(),
                             });
                         }
-                        entries.push(entry);
+                        if author_mid > 0
+                            && !entry
+                                .actions
+                                .iter()
+                                .any(|a| a.id.starts_with("open_space_"))
+                            && let Some(sp) = action_open_space(author_mid)
+                        {
+                            entry.actions.insert(entry.actions.len().min(1), sp);
+                            entry.actions.truncate(3);
+                        }
+                        if matches_subfolder_query(&entry, query.as_deref()) {
+                            entries.push(entry);
+                        }
                     } else if let Some(pgc) = item.pointer("/modules/module_dynamic/major/pgc")
                         && let Some(epid) =
                             pgc.get("epid").and_then(Value::as_u64).filter(|&v| v > 0)
@@ -208,21 +297,25 @@ pub fn parse_browse_response(
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .unwrap_or("番剧更新");
-                        let badge = pgc
+                        let badge_txt = pgc
                             .pointer("/badge/text")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        let subtitle = match (author.is_empty(), badge.is_empty()) {
-                            (false, false) => Some(format!("{author} · {badge}")),
+                        let subtitle = match (author.is_empty(), badge_txt.is_empty()) {
+                            (false, false) => Some(format!("{author} · {badge_txt}")),
                             (false, true) => Some(author.to_owned()),
-                            (true, false) => Some(badge.to_owned()),
+                            (true, false) => Some(badge_txt.to_owned()),
                             (true, true) => None,
                         };
-                        entries.push(SourceEntry {
-                            badge: None,
+                        let entry = SourceEntry {
+                            badge: sanitize_badge(if badge_txt.is_empty() {
+                                "番剧"
+                            } else {
+                                badge_txt
+                            }),
                             description: None,
                             watched_ratio: None,
-                            actions: Vec::new(),
+                            actions: vec![action_open_directory(), action_copy_link()],
                             playable_folder: false,
                             id: format!("ep:{epid}"),
                             name: strip_em(ep_title),
@@ -236,7 +329,10 @@ pub fn parse_browse_response(
                             subtitle,
                             variants: Vec::new(),
                             thumbnail: cover_resource(pgc.get("cover").and_then(Value::as_str)),
-                        });
+                        };
+                        if matches_subfolder_query(&entry, query.as_deref()) {
+                            entries.push(entry);
+                        }
                     } else if let Some(season) =
                         item.pointer("/modules/module_dynamic/major/ugc_season")
                         && let Some(aid) =
@@ -247,11 +343,16 @@ pub fn parse_browse_response(
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .unwrap_or("合集更新");
-                        entries.push(SourceEntry {
-                            badge: None,
+                        let mut acts = vec![action_open_directory()];
+                        if let Some(sp) = action_open_space(author_mid) {
+                            acts.push(sp);
+                        }
+                        acts.push(action_copy_link());
+                        let entry = SourceEntry {
+                            badge: sanitize_badge("合集"),
                             description: None,
                             watched_ratio: None,
-                            actions: Vec::new(),
+                            actions: acts,
                             playable_folder: false,
                             id: format!("av{aid}"),
                             name: strip_em(title_text),
@@ -265,7 +366,10 @@ pub fn parse_browse_response(
                             subtitle: (!author.is_empty()).then(|| format!("{author} · 合集")),
                             variants: Vec::new(),
                             thumbnail: cover_resource(season.get("cover").and_then(Value::as_str)),
-                        });
+                        };
+                        if matches_subfolder_query(&entry, query.as_deref()) {
+                            entries.push(entry);
+                        }
                     }
                 }
             }
@@ -277,55 +381,93 @@ pub fn parse_browse_response(
                 next_page = Some(format!("{}:{offset}", page_num + 1));
             }
         }
-        BrowseKind::FavFolders { query } => {
+        BrowseKind::FavFolders { tab, query } => {
+            filters.push(favorites_filter(tab.as_deref()));
             let q_lower = query.as_deref().map(str::to_lowercase);
-            title = match query.as_deref() {
-                Some(q) => format!("B站 · 我的收藏夹（搜索：{q}）"),
-                None => "B站 · 我的收藏夹".into(),
+            title = match (tab.as_deref(), query.as_deref()) {
+                (Some("created"), Some(q)) => format!("B站 · 创建的收藏夹（搜索：{q}）"),
+                (Some("created"), None) => "B站 · 创建的收藏夹".into(),
+                (_, Some(q)) => format!("B站 · 我的收藏夹（搜索：{q}）"),
+                (_, None) => "B站 · 我的收藏夹".into(),
             };
             if let Some(list) = data.get("list").and_then(Value::as_array) {
                 for f in list {
-                    let Some(id) = f.get("id").and_then(Value::as_u64) else {
+                    let Some(id) = f.get("id").and_then(Value::as_u64).filter(|&v| v > 0) else {
                         continue;
                     };
-                    let name = f.get("title").and_then(Value::as_str).unwrap_or("收藏夹");
+                    let name = strip_em(f.get("title").and_then(Value::as_str).unwrap_or("收藏夹"));
                     if let Some(q) = q_lower.as_deref()
                         && !name.to_lowercase().contains(q)
                     {
                         continue;
                     }
                     let count = f.get("media_count").and_then(Value::as_u64).unwrap_or(0);
+                    let route = FolderRoute::shorthand(FolderNode::FavFolder { media_id: id });
                     entries.push(SourceEntry {
-                        badge: None,
+                        badge: sanitize_badge("收藏夹"),
                         description: None,
                         watched_ratio: None,
-                        actions: Vec::new(),
-                        playable_folder: false,
-                        id: format!("fav:{id}"),
-                        name: name.to_owned(),
+                        actions: vec![action_copy_link()],
+                        playable_folder: true,
+                        id: route.encode(),
+                        name,
                         kind: SourceEntryKind::Folder,
                         size: None,
                         modified_secs: None,
                         duration: None,
                         subtitle: Some(format!("{count} 个内容")),
                         variants: Vec::new(),
-                        thumbnail: None,
+                        thumbnail: cover_resource(f.get("cover").and_then(Value::as_str)),
                     });
                 }
             }
         }
-        BrowseKind::FavItems {
-            folder_id: fid,
-            page_num,
-            ..
-        } => {
-            folder_id = Some(fid.clone());
-            parent_id = Some(String::new());
-            title = data
-                .pointer("/info/title")
-                .and_then(Value::as_str)
-                .unwrap_or("收藏夹")
-                .to_owned();
+        BrowseKind::FavCollectedRoot { page_num, query } => {
+            filters.push(favorites_filter(Some("collected")));
+            title = match query.as_deref() {
+                Some(q) => format!("B站 · 订阅合集与收藏（搜索：{q}）"),
+                None => "B站 · 订阅合集与收藏".into(),
+            };
+            let raw_len = data
+                .get("list")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            for entry in collections::parse_fav_collected_entries(json, None) {
+                if matches_subfolder_query(&entry, query.as_deref()) {
+                    entries.push(entry);
+                }
+            }
+            let count = data.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let has_more = json_truthy(data.get("has_more")) || ((*page_num as u64) * 20 < count);
+            if has_more && raw_len > 0 {
+                next_page = Some((page_num + 1).to_string());
+            }
+        }
+        BrowseKind::WatchlaterRoot { query } => {
+            filters.push(favorites_filter(Some("watchlater")));
+            title = match query.as_deref() {
+                Some(q) => format!("B站 · 稍后再看（搜索：{q}）"),
+                None => "B站 · 稍后再看".into(),
+            };
+            entries = collections::parse_watchlater_entries(data, None, query.as_deref());
+        }
+        BrowseKind::FavItems { route, page_num } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            title = strip_em(
+                data.pointer("/info/title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        route
+                            .steps()
+                            .last()
+                            .map(|s| s.label.as_str())
+                            .unwrap_or("收藏夹")
+                    }),
+            );
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            let current_route = route.with_leaf_label(&title);
             let mut raw_count = 0usize;
             if let Some(medias) = data.get("medias").and_then(Value::as_array) {
                 raw_count = medias.len();
@@ -333,49 +475,23 @@ pub fn parse_browse_response(
                     if (m.get("attr").and_then(Value::as_u64).unwrap_or(0) & 1) != 0 {
                         continue;
                     }
-                    let bvid = m.get("bvid").and_then(Value::as_str).unwrap_or("");
-                    if bvid.is_empty() {
-                        continue;
+                    if let Some(entry) = parse_video_card_in_parent(m, Some(&current_route)) {
+                        entries.push(entry);
                     }
-                    let name = strip_em(m.get("title").and_then(Value::as_str).unwrap_or(bvid));
-                    let upper = m
-                        .pointer("/upper/name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let page_cnt = m.get("page").and_then(Value::as_u64).unwrap_or(1);
-                    entries.push(SourceEntry {
-                        badge: None,
-                        description: None,
-                        watched_ratio: None,
-                        actions: Vec::new(),
-                        playable_folder: false,
-                        id: if page_cnt > 1 {
-                            format!("ugc:{bvid}")
-                        } else {
-                            bvid.to_owned()
-                        },
-                        name,
-                        kind: if page_cnt > 1 {
-                            SourceEntryKind::Folder
-                        } else {
-                            SourceEntryKind::Video
-                        },
-                        size: None,
-                        modified_secs: m.get("pubtime").and_then(Value::as_u64).map(WireU64),
-                        duration: m.get("duration").and_then(Value::as_f64),
-                        subtitle: Some(if page_cnt > 1 {
-                            format!("{upper} · {page_cnt}P 合集")
-                        } else {
-                            upper.to_owned()
-                        }),
-                        variants: Vec::new(),
-                        thumbnail: cover_resource(m.get("cover").and_then(Value::as_str)),
-                    });
                 }
             }
             if json_truthy(data.get("has_more")) && raw_count > 0 {
                 next_page = Some((page_num + 1).to_string());
             }
+        }
+        BrowseKind::Watchlater { route, query } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            title = "稍后再看".into();
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            let current_route = route.with_leaf_label(&title);
+            entries =
+                collections::parse_watchlater_entries(data, Some(&current_route), query.as_deref());
         }
         BrowseKind::BangumiFollow {
             follow_type,
@@ -422,106 +538,180 @@ pub fn parse_browse_response(
                 next_page = Some((page_num + 1).to_string());
             }
         }
-        BrowseKind::SeasonEpisodes { folder_id: fid } => {
-            folder_id = Some(fid.clone());
-            parent_id = Some(String::new());
-            title = data
-                .get("season_title")
-                .or_else(|| data.get("title"))
-                .and_then(Value::as_str)
-                .unwrap_or("剧集列表")
-                .to_owned();
-            if let Some(eps) = data.get("episodes").and_then(Value::as_array) {
-                for ep in eps {
-                    let Some(ep_id) = ep
-                        .get("ep_id")
-                        .or_else(|| ep.get("id"))
-                        .and_then(Value::as_u64)
-                    else {
-                        continue;
-                    };
-                    let idx_title = ep.get("title").and_then(Value::as_str).unwrap_or("");
-                    let long_title = ep.get("long_title").and_then(Value::as_str).unwrap_or("");
-                    let badge = ep.get("badge").and_then(Value::as_str).unwrap_or("");
-                    let name = if long_title.is_empty() {
-                        format!("第 {idx_title} 话")
-                    } else {
-                        format!("{idx_title} · {long_title}")
-                    };
-                    entries.push(SourceEntry {
-                        badge: None,
-                        description: None,
-                        watched_ratio: None,
-                        actions: Vec::new(),
-                        playable_folder: false,
-                        id: format!("ep:{ep_id}"),
-                        name,
-                        kind: SourceEntryKind::Video,
-                        size: None,
-                        modified_secs: ep
-                            .get("pub_time")
-                            .and_then(Value::as_u64)
-                            .map(iris_plugin_sdk::api::v2::WireU64),
-                        duration: ep.get("duration").and_then(Value::as_u64).map(|ms| {
-                            if ms > 10_000 {
-                                ms as f64 / 1000.
-                            } else {
-                                ms as f64
-                            }
-                        }),
-                        subtitle: (!badge.is_empty()).then(|| badge.to_owned()),
-                        variants: Vec::new(),
-                        thumbnail: cover_resource(ep.get("cover").and_then(Value::as_str)),
-                    });
-                }
-            }
+        BrowseKind::PgcDirectory {
+            route,
+            season_id,
+            section_id,
+            query,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries) = collections::parse_pgc_season_directory(
+                data,
+                route,
+                *season_id,
+                *section_id,
+                query.as_deref(),
+            )?;
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
         }
         BrowseKind::UgcPages {
-            folder_id: fid,
+            route,
+            raw_folder_id,
             bvid,
+            query,
         } => {
-            folder_id = Some(fid.clone());
-            parent_id = Some(String::new());
-            title = data
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(bvid)
-                .to_owned();
-            let pic = data.get("pic").and_then(Value::as_str);
-            if let Some(pages) = data.get("pages").and_then(Value::as_array) {
-                for p in pages {
-                    let Some(cid) = p.get("cid").and_then(Value::as_u64) else {
-                        continue;
-                    };
-                    let page_no = p.get("page").and_then(Value::as_u64).unwrap_or(1);
-                    let part = p.get("part").and_then(Value::as_str).unwrap_or("");
-                    entries.push(SourceEntry {
-                        badge: None,
-                        description: None,
-                        watched_ratio: None,
-                        actions: Vec::new(),
-                        playable_folder: false,
-                        id: format!("ugc:{bvid}:{cid}"),
-                        name: if part.is_empty() {
-                            format!("P{page_no}")
-                        } else {
-                            format!("P{page_no} · {part}")
-                        },
-                        kind: SourceEntryKind::Video,
-                        size: None,
-                        modified_secs: None,
-                        duration: p.get("duration").and_then(Value::as_f64),
-                        subtitle: Some(bvid.clone()),
-                        variants: Vec::new(),
-                        thumbnail: cover_resource(
-                            p.get("first_frame").and_then(Value::as_str).or(pic),
-                        ),
-                    });
+            folder_id = Some(raw_folder_id.clone());
+            parent_id = route.as_deref().and_then(FolderRoute::parent_id);
+            let (resolved_title, parsed_entries) = collections::parse_ugc_pages_directory(
+                data,
+                route.as_deref(),
+                bvid,
+                query.as_deref(),
+            );
+            title = resolved_title;
+            breadcrumbs = match route.as_deref() {
+                Some(r) => r.breadcrumbs_with_title(Some(&title)),
+                None => vec![iris_plugin_sdk::api::v2::source::BreadcrumbItem {
+                    folder_id: Some(raw_folder_id.clone()),
+                    label: title.clone(),
+                }],
+            };
+            entries = parsed_entries;
+        }
+        BrowseKind::UgcSeasonView {
+            route,
+            mid,
+            season_id,
+            section_id,
+            query,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries) = collections::parse_ugc_season_view_directory(
+                data,
+                route,
+                *mid,
+                *season_id,
+                *section_id,
+                query.as_deref(),
+            )?;
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
+        }
+        BrowseKind::UgcSeasonArchives {
+            route,
+            mid,
+            page_num,
+            query,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries, next) =
+                collections::parse_seasons_archives_directory(
+                    data,
+                    route,
+                    *mid,
+                    *page_num,
+                    query.as_deref(),
+                );
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
+            next_page = next;
+        }
+        BrowseKind::SeriesArchives {
+            route,
+            mid,
+            page_num,
+            query,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries, next) =
+                collections::parse_series_archives_directory(
+                    data,
+                    route,
+                    *mid,
+                    *page_num,
+                    query.as_deref(),
+                );
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
+            next_page = next;
+        }
+        BrowseKind::Medialist {
+            route,
+            space_mid,
+            is_first_page,
+            query,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries, next) = collections::parse_medialist_directory(
+                data,
+                route,
+                *space_mid,
+                *is_first_page,
+                query.as_deref(),
+            );
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
+            next_page = next;
+        }
+        BrowseKind::SpaceWbiSearch {
+            route,
+            mid,
+            page_num,
+            keyword,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries, next) =
+                collections::parse_space_wbi_search_directory(
+                    data, route, *mid, *page_num, keyword,
+                );
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
+            next_page = next;
+        }
+        BrowseKind::SpaceLists {
+            route,
+            mid,
+            page_num,
+            query,
+        } => {
+            folder_id = route.page_folder_id();
+            parent_id = route.parent_id();
+            let (resolved_title, parsed_entries, next) = collections::parse_space_lists_directory(
+                data,
+                route,
+                *mid,
+                *page_num,
+                query.as_deref(),
+            );
+            title = resolved_title;
+            breadcrumbs = route.breadcrumbs_with_title(Some(&title));
+            entries = parsed_entries;
+            next_page = next;
+        }
+        BrowseKind::History {
+            is_first_page,
+            query,
+        } => {
+            title = "B站 · 观看历史".into();
+            if *is_first_page {
+                let wl = collections::watchlater_quick_entry(None);
+                if matches_subfolder_query(&wl, query.as_deref()) {
+                    entries.push(wl);
                 }
             }
-        }
-        BrowseKind::History => {
-            title = "B站 · 观看历史".into();
             let mut raw_count = 0usize;
             if let Some(list) = data.get("list").and_then(Value::as_array) {
                 raw_count = list.len();
@@ -529,6 +719,16 @@ pub fn parse_browse_response(
                     let hist = item.get("history").unwrap_or(&Value::Null);
                     let business = hist.get("business").and_then(Value::as_str).unwrap_or("");
                     let entry_id = match business {
+                        "cheese" => hist
+                            .get("epid")
+                            .and_then(Value::as_u64)
+                            .filter(|&v| v > 0)
+                            .or_else(|| {
+                                item.get("uri")
+                                    .and_then(Value::as_str)
+                                    .and_then(extract_ep_from_uri)
+                            })
+                            .map(|ep| format!("cheese:ep:{ep}")),
                         "pgc" => hist
                             .get("epid")
                             .and_then(Value::as_u64)
@@ -546,28 +746,19 @@ pub fn parse_browse_response(
                             .map(str::to_owned),
                     };
                     let Some(id) = entry_id else { continue };
-                    let name = item
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&id)
-                        .to_owned();
+                    let name = strip_em(item.get("title").and_then(Value::as_str).unwrap_or(&id));
                     let author = item
                         .get("author_name")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let author_mid = item.get("author_mid").and_then(Value::as_u64).unwrap_or(0);
+                    let duration = item.get("duration").and_then(Value::as_f64);
                     let progress = item.get("progress").and_then(Value::as_i64).unwrap_or(0);
-                    let progress_text = if progress < 0 {
-                        Some("已看完".to_owned())
-                    } else if progress >= 5 {
-                        let p = progress as u64;
-                        let (h, m, s) = (p / 3600, (p / 60) % 60, p % 60);
-                        Some(if h > 0 {
-                            format!("看到 {h}:{m:02}:{s:02}")
-                        } else {
-                            format!("看到 {m}:{s:02}")
-                        })
-                    } else {
+                    let progress_text = format_watch_progress(progress);
+                    let watched_ratio = if business == "live" {
                         None
+                    } else {
+                        compute_watched_ratio(progress, duration)
                     };
                     let subtitle = match (!author.is_empty(), progress_text) {
                         (true, Some(p)) => Some(format!("{p} · {author}")),
@@ -575,18 +766,41 @@ pub fn parse_browse_response(
                         (true, None) => Some(author.to_owned()),
                         (false, None) => None,
                     };
-                    entries.push(SourceEntry {
-                        badge: None,
+                    let badge = match business {
+                        "cheese" => sanitize_badge("课堂"),
+                        "pgc" => sanitize_badge("番剧"),
+                        "live" => sanitize_badge("直播"),
+                        _ => item
+                            .get("badge")
+                            .and_then(Value::as_str)
+                            .and_then(sanitize_badge),
+                    };
+                    let mut actions = Vec::with_capacity(3);
+                    if business != "live" {
+                        actions.push(action_open_directory());
+                    }
+                    if let Some(sp) = action_open_space(author_mid) {
+                        actions.push(sp);
+                    }
+                    if actions.len() < 3 {
+                        actions.push(action_copy_link());
+                    }
+                    let entry = SourceEntry {
+                        badge,
                         description: None,
-                        watched_ratio: None,
-                        actions: Vec::new(),
+                        watched_ratio,
+                        actions,
                         playable_folder: false,
                         id,
                         name,
                         kind: SourceEntryKind::Video,
                         size: None,
-                        modified_secs: item.get("view_at").and_then(Value::as_u64).map(WireU64),
-                        duration: item.get("duration").and_then(Value::as_f64),
+                        modified_secs: item
+                            .get("view_at")
+                            .and_then(Value::as_u64)
+                            .filter(|&v| v > 0)
+                            .map(WireU64),
+                        duration,
                         subtitle,
                         variants: Vec::new(),
                         thumbnail: cover_resource(
@@ -597,7 +811,10 @@ pub fn parse_browse_response(
                                     .and_then(Value::as_str)
                             }),
                         ),
-                    });
+                    };
+                    if matches_subfolder_query(&entry, query.as_deref()) {
+                        entries.push(entry);
+                    }
                 }
             }
             if let Some(cur) = data.get("cursor") {
@@ -623,13 +840,13 @@ pub fn parse_browse_response(
             if authenticated {
                 opts.push(opt("following", "关注开播"));
             }
-            filters.push(SourceFilter {
+            filters.push(sanitize_filter_selection(SourceFilter {
                 required: false,
                 id: "tab".into(),
                 label: "频道".into(),
                 selected: Some(tab.clone()),
                 options: opts,
-            });
+            }));
             let mut raw_count = 0usize;
             if let Some(list) = data.get("list").and_then(Value::as_array) {
                 raw_count = list.len();
@@ -651,17 +868,23 @@ pub fn parse_browse_response(
                         .and_then(Value::as_str)
                         .unwrap_or("直播间");
                     let uname = room.get("uname").and_then(Value::as_str).unwrap_or("");
+                    let uid = room.get("uid").and_then(Value::as_u64).unwrap_or(0);
                     let area = room
                         .get("area_name")
                         .or_else(|| room.get("area_v2_name"))
                         .or_else(|| room.get("area_v2_parent_name"))
                         .and_then(Value::as_str)
                         .unwrap_or("直播");
+                    let mut actions = Vec::new();
+                    if let Some(sp) = action_open_space(uid) {
+                        actions.push(sp);
+                    }
+                    actions.push(action_copy_link());
                     entries.push(SourceEntry {
-                        badge: None,
+                        badge: sanitize_badge("直播"),
                         description: None,
                         watched_ratio: None,
-                        actions: Vec::new(),
+                        actions,
                         playable_folder: false,
                         id: format!("live:{room_id}"),
                         name: strip_em(room_title),
@@ -699,26 +922,143 @@ pub fn parse_browse_response(
                 next_page = Some((page_num + 1).to_string());
             }
         }
+        BrowseKind::CheeseRoot { .. }
+        | BrowseKind::CheeseSearch { .. }
+        | BrowseKind::CheeseFolder { .. } => unreachable!("handled above"),
     }
 
-    let title = sanitize_text(&title, 240);
-    finalize_page_entries(&mut entries)?;
-    Ok(SourcePage {
-        breadcrumbs: Vec::new(),
+    let mut page = SourcePage {
+        breadcrumbs,
         source_id: source_id.into(),
         folder_id,
         parent_id,
-        title: if title.is_empty() {
-            source_id.into()
-        } else {
-            title
-        },
+        title,
         entries,
         next_page,
         authenticated: true,
         auth_hint: None,
         filters,
-    })
+    };
+    finalize_source_page(&mut page)?;
+    Ok(page)
+}
+
+fn parse_cheese_root_response(
+    source_id: &str,
+    tab: Option<&str>,
+    page_num: u32,
+    json: &Value,
+    authenticated: bool,
+) -> Result<SourcePage, String> {
+    match tab {
+        None => cheese::parse_cheese_home_page(source_id, json, authenticated),
+        Some("hot") => {
+            let route = FolderRoute::root(FolderNode::CheeseHot { category_id: 0 }, "课堂热门榜");
+            cheese::parse_cheese_hot_page(source_id, &route, page_num, None, json)
+        }
+        Some("paid") => {
+            let route = FolderRoute::root(FolderNode::CheesePaid, "已购课程");
+            cheese::parse_cheese_paid_page(source_id, &route, page_num, None, json)
+        }
+        Some("fav") => {
+            let route = FolderRoute::root(FolderNode::CheeseFav, "收藏课程");
+            cheese::parse_cheese_fav_page(source_id, &route, page_num, None, json)
+        }
+        Some(cat_tab) => {
+            let classification_id = parse_cheese_cat_tab(cat_tab).unwrap_or(-1);
+            let route =
+                FolderRoute::root(FolderNode::CheeseCategory { classification_id }, "课堂分类");
+            cheese::parse_cheese_category_page(source_id, &route, page_num, None, json)
+        }
+    }
+}
+
+fn parse_cheese_folder_response(
+    source_id: &str,
+    route: &FolderRoute,
+    page_num: u32,
+    query: Option<&str>,
+    json: &Value,
+) -> Result<SourcePage, String> {
+    match route.leaf() {
+        FolderNode::CheeseSeason { .. } | FolderNode::CheeseSection { .. } => {
+            cheese::parse_cheese_season_directory(source_id, route, query, json)
+        }
+        FolderNode::CheeseCategory { .. } => {
+            cheese::parse_cheese_category_page(source_id, route, page_num, query, json)
+        }
+        FolderNode::CheeseHot { .. } => {
+            cheese::parse_cheese_hot_page(source_id, route, page_num, query, json)
+        }
+        FolderNode::CheesePaid => {
+            cheese::parse_cheese_paid_page(source_id, route, page_num, query, json)
+        }
+        FolderNode::CheeseFav => {
+            cheese::parse_cheese_fav_page(source_id, route, page_num, query, json)
+        }
+        FolderNode::SpaceCheese { .. } => {
+            cheese::parse_cheese_space_page(source_id, route, page_num, query, json)
+        }
+        _ => Err("未知的哔哩哔哩课堂目录".into()),
+    }
+}
+
+fn format_bili_api_error(code: i64, json: &Value) -> String {
+    let msg = json
+        .get("message")
+        .or_else(|| json.get("msg"))
+        .and_then(Value::as_str)
+        .unwrap_or("请求失败");
+    format!("B站接口返回错误 ({code})：{msg}")
+}
+
+fn extract_ep_from_uri(uri: &str) -> Option<u64> {
+    let idx = uri.find("/ep")?;
+    let digits: String = uri[idx + 3..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok().filter(|&v| v > 0)
+}
+
+fn clean_host_text(raw: &str, max_bytes: usize) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        })
+        .collect();
+    sanitize_text(&stripped, max_bytes)
+}
+
+fn finalize_source_page(page: &mut SourcePage) -> Result<(), String> {
+    let clean_title = clean_host_text(&page.title, 240);
+    page.title = if clean_title.is_empty() {
+        page.source_id.clone()
+    } else {
+        clean_title
+    };
+    if page.next_page.as_deref().is_some_and(str::is_empty) {
+        page.next_page = None;
+    }
+    page.breadcrumbs.truncate(crate::route::MAX_BREADCRUMBS);
+    for crumb in &mut page.breadcrumbs {
+        let lbl = clean_host_text(&crumb.label, 240);
+        crumb.label = if lbl.is_empty() { "...".into() } else { lbl };
+    }
+    page.filters = std::mem::take(&mut page.filters)
+        .into_iter()
+        .take(16)
+        .map(sanitize_filter_selection)
+        .collect();
+    finalize_page_entries(&mut page.entries)
 }
 
 fn finalize_page_entries(entries: &mut Vec<SourceEntry>) -> Result<(), String> {
@@ -729,24 +1069,57 @@ fn finalize_page_entries(entries: &mut Vec<SourceEntry>) -> Result<(), String> {
         if entry.id.is_empty() || entry.id.len() > 4096 || !seen.insert(entry.id.clone()) {
             continue;
         }
-        entry.name = sanitize_text(&entry.name, 240);
+        entry.name = clean_host_text(&entry.name, 240);
         if entry.name.is_empty() {
-            entry.name = sanitize_text(&entry.id, 120);
+            entry.name = clean_host_text(&entry.id, 120);
         }
         entry.subtitle = entry
             .subtitle
             .take()
-            .map(|s| sanitize_text(&s, 240))
+            .map(|s| clean_host_text(&s, 240))
             .filter(|s| !s.is_empty());
         entry.badge = entry
             .badge
             .take()
+            .map(|b| clean_host_text(&b, crate::route::MAX_BADGE_BYTES))
             .and_then(|b| crate::route::sanitize_badge(&b));
         entry.description = entry
             .description
             .take()
-            .map(|d| sanitize_text(&d, 512))
+            .map(|d| clean_host_text(&d, 512))
             .filter(|d| !d.is_empty());
+        entry.duration = entry
+            .duration
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .map(|d| d.min(604_800.0));
+        entry.watched_ratio = entry
+            .watched_ratio
+            .filter(|r| r.is_finite())
+            .map(|r| r.clamp(0.0, 1.0));
+        if entry.kind != SourceEntryKind::Folder {
+            entry.playable_folder = false;
+        }
+        if !entry.actions.is_empty() {
+            let mut action_ids = BTreeSet::new();
+            let mut valid_actions = Vec::with_capacity(3);
+            for mut act in entry.actions.drain(..) {
+                if valid_actions.len() >= 3 {
+                    break;
+                }
+                if !is_valid_id(&act.id) || !action_ids.insert(act.id.clone()) {
+                    continue;
+                }
+                act.label = clean_host_text(&act.label, 120);
+                if act.label.is_empty() {
+                    continue;
+                }
+                if act.icon.as_deref().is_some_and(|ic| !is_valid_id(ic)) {
+                    act.icon = None;
+                }
+                valid_actions.push(act);
+            }
+            entry.actions = valid_actions;
+        }
         let len = serde_json::to_vec(&entry).map(|v| v.len()).unwrap_or(1024);
         if total + len + 1 > 8 * 1024 * 1024 || out.len() >= 10_000 {
             return Err("目录大小超过缓存限制，请缩小查询范围".into());
@@ -839,6 +1212,16 @@ pub fn extract_browse_hints(kind: &BrowseKind, json: &Value) -> BrowseHints {
                 }
             }
         }
+        BrowseKind::WatchlaterRoot { .. } | BrowseKind::Watchlater { .. } => {
+            if let Some(list) = data.get("list").and_then(Value::as_array) {
+                for item in list {
+                    push_cid(
+                        item.get("bvid").and_then(Value::as_str),
+                        item.get("cid").and_then(Value::as_u64),
+                    );
+                }
+            }
+        }
         BrowseKind::UgcPages { bvid, .. } => {
             if let Some(first) = data
                 .get("pages")
@@ -851,13 +1234,59 @@ pub fn extract_browse_hints(kind: &BrowseKind, json: &Value) -> BrowseHints {
                 );
             }
         }
-        BrowseKind::History => {
+        BrowseKind::UgcSeasonView { .. } => {
+            if let Some(sections) = data
+                .pointer("/ugc_season/sections")
+                .and_then(Value::as_array)
+            {
+                for sec in sections {
+                    if let Some(eps) = sec.get("episodes").and_then(Value::as_array) {
+                        for ep in eps {
+                            push_cid(
+                                ep.get("bvid").and_then(Value::as_str),
+                                ep.get("cid").and_then(Value::as_u64),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        BrowseKind::Medialist { .. } => {
+            if let Some(list) = data.get("media_list").and_then(Value::as_array) {
+                for item in list {
+                    let bvid = item
+                        .get("bv_id")
+                        .or_else(|| item.get("bvid"))
+                        .and_then(Value::as_str);
+                    let first_cid = item
+                        .get("pages")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(|p| p.get("id").or_else(|| p.get("cid")))
+                        .and_then(Value::as_u64);
+                    push_cid(bvid, first_cid);
+                }
+            }
+        }
+        BrowseKind::History { .. } => {
             if let Some(list) = data.get("list").and_then(Value::as_array) {
                 for item in list {
                     let hist = item.get("history").unwrap_or(&Value::Null);
                     let business = hist.get("business").and_then(Value::as_str).unwrap_or("");
                     let cid = hist.get("cid").and_then(Value::as_u64).unwrap_or(0);
                     let key = match business {
+                        "cheese" => match hist
+                            .get("epid")
+                            .and_then(Value::as_u64)
+                            .filter(|&v| v > 0)
+                            .or_else(|| {
+                                item.get("uri")
+                                    .and_then(Value::as_str)
+                                    .and_then(extract_ep_from_uri)
+                            }) {
+                            Some(ep) => format!("cheese:ep:{ep}"),
+                            None => continue,
+                        },
                         "pgc" => {
                             match hist.get("epid").and_then(Value::as_u64).filter(|&v| v > 0) {
                                 Some(ep) => format!("ep:{ep}"),
