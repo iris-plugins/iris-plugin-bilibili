@@ -268,6 +268,23 @@ fn clean_badge(raw: &str) -> Option<String> {
     sanitize_badge(&cleaned)
 }
 
+fn clean_breadcrumbs(
+    route: &FolderRoute,
+    leaf_title: Option<&str>,
+) -> Vec<iris_plugin_sdk::api::v2::source::BreadcrumbItem> {
+    let clean_leaf = leaf_title.map(|t| clean_text(t, 240));
+    let mut crumbs = route.breadcrumbs_with_title(clean_leaf.as_deref());
+    for crumb in &mut crumbs {
+        let cleaned = clean_text(&crumb.label, 240);
+        crumb.label = if cleaned.is_empty() {
+            "课堂目录".into()
+        } else {
+            cleaned
+        };
+    }
+    crumbs
+}
+
 /// Builds inline row actions adhering strictly to the shared `is_valid_id` action contract
 /// (`[A-Za-z0-9._-]`, `<= 64 B`, no `:` colons, `<= 3` actions per row).
 fn build_cheese_actions(up_mid: Option<u64>) -> Vec<EntryActionSpec> {
@@ -407,7 +424,7 @@ fn format_paid_progress(item: &Value) -> (Option<String>, Option<f32>) {
         }
         if let Some(s) = ep_idx_val
             .as_str()
-            .map(|raw| sanitize_text(raw, 48))
+            .map(|raw| clean_text(raw, 48))
             .filter(|s| !s.is_empty())
         {
             if s.contains('第') || s.contains("集") || s.contains("节") || s.contains("期") {
@@ -429,7 +446,7 @@ fn extract_price_badge(item: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return sanitize_badge(status_label);
+        return clean_badge(status_label);
     }
     let price_fmt = item
         .get("price_format")
@@ -437,7 +454,7 @@ fn extract_price_badge(item: &Value) -> Option<String> {
         .map(str::trim)
         .unwrap_or("");
     if matches!(price_fmt, "0" | "0.0" | "0.00") {
-        return sanitize_badge("免费");
+        return clean_badge("免费");
     }
     let coupon_fmt = item
         .get("coupon_price_format")
@@ -446,7 +463,7 @@ fn extract_price_badge(item: &Value) -> Option<String> {
         .unwrap_or("");
     if !coupon_fmt.is_empty() && coupon_fmt != "999999" {
         if matches!(coupon_fmt, "0" | "0.0" | "0.00") {
-            return sanitize_badge("免费");
+            return clean_badge("免费");
         }
         if let Some(show) = item
             .get("coupon_price_format_show")
@@ -454,9 +471,9 @@ fn extract_price_badge(item: &Value) -> Option<String> {
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 24)
         {
-            return sanitize_badge(show);
+            return clean_badge(show);
         }
-        return sanitize_badge(&format!("券后¥{coupon_fmt}"));
+        return clean_badge(&format!("券后¥{coupon_fmt}"));
     }
     if !price_fmt.is_empty() && price_fmt != "999999" {
         if let Some(show) = item
@@ -465,9 +482,9 @@ fn extract_price_badge(item: &Value) -> Option<String> {
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 24)
         {
-            return sanitize_badge(show);
+            return clean_badge(show);
         }
-        return sanitize_badge(&format!("¥{price_fmt}"));
+        return clean_badge(&format!("¥{price_fmt}"));
     }
     if let Some(trial) = item
         .get("first_ep_label")
@@ -475,7 +492,7 @@ fn extract_price_badge(item: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return sanitize_badge(trial);
+        return clean_badge(trial);
     }
     None
 }
@@ -519,7 +536,7 @@ fn parse_cheese_card(item: &Value, ctx: CardContext) -> Option<(CheeseCourseCard
         .and_then(Value::as_str)
         .unwrap_or("");
     let title = {
-        let cleaned = sanitize_text(&strip_em(raw_title), 240);
+        let cleaned = clean_text(&strip_em(raw_title), 240);
         if cleaned.is_empty() {
             format!("课程 ss{season_id}")
         } else {
@@ -543,7 +560,7 @@ fn parse_cheese_card(item: &Value, ctx: CardContext) -> Option<(CheeseCourseCard
         .get("up_name")
         .or_else(|| item.pointer("/up_info/uname"))
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(&strip_em(s), 80))
+        .map(|s| clean_text(&strip_em(s), 80))
         .filter(|s| !s.is_empty());
 
     let views = item
@@ -556,12 +573,12 @@ fn parse_cheese_card(item: &Value, ctx: CardContext) -> Option<(CheeseCourseCard
         .get("ep_count_show")
         .or_else(|| item.get("update_info"))
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(s, 64))
+        .map(|s| clean_text(s, 64))
         .filter(|s| !s.is_empty())
         .or_else(|| {
             item.get("status")
                 .and_then(Value::as_str)
-                .map(|s| sanitize_text(s, 64))
+                .map(|s| clean_text(s, 64))
                 .filter(|s| !s.is_empty())
         })
         .or_else(|| {
@@ -580,19 +597,17 @@ fn parse_cheese_card(item: &Value, ctx: CardContext) -> Option<(CheeseCourseCard
     let badge = match ctx {
         CardContext::PaidLibrary => {
             if item.get("is_expired").and_then(Value::as_bool) == Some(true) {
-                sanitize_badge("已过期")
+                clean_badge("已过期")
             } else {
-                sanitize_badge("已购")
+                clean_badge("已购")
             }
         }
-        CardContext::FavoriteLibrary => {
-            extract_price_badge(item).or_else(|| sanitize_badge("已收藏"))
-        }
+        CardContext::FavoriteLibrary => extract_price_badge(item).or_else(|| clean_badge("已收藏")),
         CardContext::HotList => item
             .get("hot_rank")
             .and_then(Value::as_u64)
             .filter(|&r| r > 0)
-            .and_then(|r| sanitize_badge(&format!("TOP {r}")))
+            .and_then(|r| clean_badge(&format!("TOP {r}")))
             .or_else(|| extract_price_badge(item)),
         CardContext::Discovery => extract_price_badge(item),
     };
@@ -601,17 +616,17 @@ fn parse_cheese_card(item: &Value, ctx: CardContext) -> Option<(CheeseCourseCard
         .get("sub_title")
         .or_else(|| item.get("subtitle"))
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(&strip_em(s), 512))
+        .map(|s| clean_text(&strip_em(s), 512))
         .filter(|s| !s.is_empty() && *s != title);
 
     let first_ep_hint = item
         .get("first_ep_title")
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(&strip_em(s), 120))
+        .map(|s| clean_text(&strip_em(s), 120))
         .filter(|s| !s.is_empty())
         .map(
             |t| match item.get("first_ep_label").and_then(Value::as_str) {
-                Some(lbl) if !lbl.trim().is_empty() => format!("{}：{t}", sanitize_text(lbl, 24)),
+                Some(lbl) if !lbl.trim().is_empty() => format!("{}：{t}", clean_text(lbl, 24)),
                 _ => format!("首节：{t}"),
             },
         );
@@ -632,14 +647,14 @@ fn parse_cheese_card(item: &Value, ctx: CardContext) -> Option<(CheeseCourseCard
     if let Some(rank_msg) = item
         .pointer("/season_hot_rank/hot_rank_message")
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(s, 48))
+        .map(|s| clean_text(s, 48))
         .filter(|s| !s.is_empty())
     {
         sub_parts.push(rank_msg);
     } else if sub_parts.len() < 2
         && let Some(ref desc) = raw_desc
     {
-        sub_parts.push(sanitize_text(desc, 80));
+        sub_parts.push(clean_text(desc, 80));
     }
 
     let description = raw_desc.or(first_ep_hint);
@@ -666,8 +681,9 @@ fn check_pugv_envelope<'a>(json: &'a Value, default_err: &str) -> Result<&'a Val
             .get("message")
             .or_else(|| json.get("msg"))
             .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(default_err);
+            .map(|s| clean_text(s, 200))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_err.to_owned());
         if matches!(code, -101 | -401) {
             return Err(format!("请先登录哔哩哔哩账号（{msg}）"));
         }
@@ -762,21 +778,22 @@ fn nav_folder_entry(
     subtitle: Option<String>,
     badge: &str,
 ) -> SourceEntry {
-    let route = FolderRoute::root(node, name);
+    let clean_name = clean_text(name, 240);
+    let route = FolderRoute::root(node, &clean_name);
     SourceEntry {
-        badge: sanitize_badge(badge),
+        badge: clean_badge(badge),
         description: None,
         watched_ratio: None,
         actions: Vec::new(),
         playable_folder: false,
         id: route.encode(),
-        name: sanitize_text(name, 240),
+        name: clean_name,
         kind: SourceEntryKind::Folder,
         size: None,
         modified_secs: None,
         duration: None,
         subtitle: subtitle
-            .map(|s| sanitize_text(&s, 240))
+            .map(|s| clean_text(&s, 240))
             .filter(|s| !s.is_empty()),
         variants: Vec::new(),
         thumbnail: None,
@@ -841,7 +858,7 @@ pub fn parse_cheese_home_page(
                 let Some(name) = cat
                     .get("name")
                     .and_then(Value::as_str)
-                    .map(|s| sanitize_text(s, 64))
+                    .map(|s| clean_text(s, 64))
                     .filter(|s| !s.is_empty())
                 else {
                     continue;
@@ -853,7 +870,7 @@ pub fn parse_cheese_home_page(
                         subs.iter()
                             .filter(|s| s.get("id").and_then(Value::as_i64).unwrap_or(-1) > 0)
                             .filter_map(|s| s.get("name").and_then(Value::as_str))
-                            .map(|s| sanitize_text(s, 32))
+                            .map(|s| clean_text(s, 32))
                             .filter(|s| !s.is_empty())
                             .take(6)
                             .collect()
@@ -954,7 +971,7 @@ fn build_routed_course_list_page(
     sanitize_entries(&mut entries);
     let next_page = has_more.then(|| (page_num.max(1) + 1).to_string());
     SourcePage {
-        breadcrumbs: route.breadcrumbs_with_title(Some(&clean_title)),
+        breadcrumbs: clean_breadcrumbs(route, Some(&clean_title)),
         source_id: source_id.into(),
         folder_id: route.page_folder_id(),
         parent_id: route.parent_id(),
@@ -1051,7 +1068,7 @@ pub fn parse_cheese_search_page(
     }
     sanitize_entries(&mut entries);
     let has_more = compute_has_more(data, page_num, items.len(), 20);
-    let clean_kw = sanitize_text(keyword, 120);
+    let clean_kw = clean_text(keyword, 120);
     let title = if clean_kw.is_empty() {
         "课堂搜索".into()
     } else {
@@ -1170,7 +1187,7 @@ fn parse_cheese_episode(ep_val: &Value, payed: bool, fallback_idx: u32) -> Optio
         .unwrap_or(fallback_idx.max(1));
     let raw_title = ep_val.get("title").and_then(Value::as_str).unwrap_or("");
     let title = {
-        let t = sanitize_text(&strip_em(raw_title), 240);
+        let t = clean_text(&strip_em(raw_title), 240);
         if t.is_empty() {
             format!("第 {index} 节")
         } else {
@@ -1180,7 +1197,7 @@ fn parse_cheese_episode(ep_val: &Value, payed: bool, fallback_idx: u32) -> Optio
     let subtitle = ep_val
         .get("subtitle")
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(s, 200))
+        .map(|s| clean_text(s, 200))
         .filter(|s| !s.is_empty());
     let cover = ep_val
         .get("cover")
@@ -1202,7 +1219,7 @@ fn parse_cheese_episode(ep_val: &Value, payed: bool, fallback_idx: u32) -> Optio
     let label = ep_val
         .get("label")
         .and_then(Value::as_str)
-        .map(|s| sanitize_text(s, 32))
+        .map(|s| clean_text(s, 32))
         .filter(|s| !s.is_empty());
     let playable = ep_val
         .get("playable")
@@ -1290,14 +1307,14 @@ pub fn parse_cheese_season_outline(json: &Value) -> Result<CheeseSeasonOutline, 
         .ok_or_else(|| "课程详情缺少有效 season_id".to_owned())?;
 
     let title = {
-        let t = sanitize_text(data.get("title").and_then(Value::as_str).unwrap_or(""), 240);
+        let t = clean_text(data.get("title").and_then(Value::as_str).unwrap_or(""), 240);
         if t.is_empty() {
             format!("课程 ss{season_id}")
         } else {
             t
         }
     };
-    let subtitle = sanitize_text(
+    let subtitle = clean_text(
         data.get("subtitle").and_then(Value::as_str).unwrap_or(""),
         360,
     );
@@ -1311,7 +1328,7 @@ pub fn parse_cheese_season_outline(json: &Value) -> Result<CheeseSeasonOutline, 
         .pointer("/up_info/mid")
         .and_then(as_u64_positive)
         .unwrap_or(0);
-    let up_name = sanitize_text(
+    let up_name = clean_text(
         data.pointer("/up_info/uname")
             .and_then(Value::as_str)
             .unwrap_or(""),
@@ -1368,7 +1385,7 @@ pub fn parse_cheese_season_outline(json: &Value) -> Result<CheeseSeasonOutline, 
                     .unwrap_or((idx + 1) as u64);
                 let sec_title = {
                     let raw = cat.get("title").and_then(Value::as_str).unwrap_or("");
-                    let clean = sanitize_text(raw, 120);
+                    let clean = clean_text(raw, 120);
                     if clean.is_empty() {
                         format!("课时 {}-{}", start + 1, end)
                     } else {
@@ -1389,7 +1406,7 @@ pub fn parse_cheese_season_outline(json: &Value) -> Result<CheeseSeasonOutline, 
                     .and_then(as_u64_positive)
                     .unwrap_or(1);
                 let sec_title = {
-                    let t = sanitize_text(
+                    let t = clean_text(
                         raw_sections[0]
                             .get("title")
                             .and_then(Value::as_str)
@@ -1434,7 +1451,7 @@ pub fn parse_cheese_season_outline(json: &Value) -> Result<CheeseSeasonOutline, 
                     sec_id = sec_id.saturating_add(1);
                 }
                 let sec_title = {
-                    let t = sanitize_text(
+                    let t = clean_text(
                         sec_val.get("title").and_then(Value::as_str).unwrap_or(""),
                         120,
                     );
@@ -1493,25 +1510,25 @@ pub fn parse_cheese_season_outline(json: &Value) -> Result<CheeseSeasonOutline, 
 
 fn episode_badge(outline: &CheeseSeasonOutline, ep: &CheeseEpisode) -> Option<String> {
     if ep.play_way == 2 {
-        return sanitize_badge("直播课");
+        return clean_badge("直播课");
     }
     if outline.payed {
-        return sanitize_badge("已购");
+        return clean_badge("已购");
     }
     match ep.access {
-        CheeseEpisodeAccess::Full => ep.label.as_deref().and_then(sanitize_badge).or_else(|| {
+        CheeseEpisodeAccess::Full => ep.label.as_deref().and_then(clean_badge).or_else(|| {
             if outline.price_label.as_deref() == Some("免费") {
-                sanitize_badge("免费")
+                clean_badge("免费")
             } else {
-                sanitize_badge("全集试看")
+                clean_badge("全集试看")
             }
         }),
         CheeseEpisodeAccess::PartialPreview => ep
             .label
             .as_deref()
-            .and_then(sanitize_badge)
-            .or_else(|| sanitize_badge("部分试看")),
-        CheeseEpisodeAccess::LockedPaid => sanitize_badge("需购买"),
+            .and_then(clean_badge)
+            .or_else(|| clean_badge("部分试看")),
+        CheeseEpisodeAccess::LockedPaid => clean_badge("需购买"),
     }
 }
 
@@ -1565,7 +1582,7 @@ fn episode_to_entry(
 
     SourceEntry {
         badge: episode_badge(outline, ep),
-        description: (!outline.subtitle.is_empty()).then(|| sanitize_text(&outline.subtitle, 512)),
+        description: (!outline.subtitle.is_empty()).then(|| clean_text(&outline.subtitle, 512)),
         watched_ratio: episode_watched_ratio(ep),
         actions: build_cheese_actions((outline.up_mid > 0).then_some(outline.up_mid)),
         playable_folder: false,
@@ -1619,13 +1636,13 @@ fn section_folder_entry(
         .or((!outline.cover.is_empty()).then_some(outline.cover.as_str()));
 
     SourceEntry {
-        badge: sanitize_badge(badge_text),
-        description: (!outline.subtitle.is_empty()).then(|| sanitize_text(&outline.subtitle, 512)),
+        badge: clean_badge(badge_text),
+        description: (!outline.subtitle.is_empty()).then(|| clean_text(&outline.subtitle, 512)),
         watched_ratio: None,
         actions: build_cheese_actions((outline.up_mid > 0).then_some(outline.up_mid)),
         playable_folder: true,
         id: child_route.encode(),
-        name: sanitize_text(title, 240),
+        name: clean_text(title, 240),
         kind: SourceEntryKind::Folder,
         size: None,
         modified_secs: None,
@@ -1676,7 +1693,7 @@ pub fn parse_cheese_season_directory(
             sanitize_entries(&mut entries);
 
             Ok(SourcePage {
-                breadcrumbs: route.breadcrumbs_with_title(Some(&leaf_title)),
+                breadcrumbs: clean_breadcrumbs(route, Some(&leaf_title)),
                 source_id: source_id.into(),
                 folder_id: route.page_folder_id(),
                 parent_id: route.parent_id(),
@@ -1738,7 +1755,7 @@ pub fn parse_cheese_season_directory(
 
             sanitize_entries(&mut entries);
             Ok(SourcePage {
-                breadcrumbs: route.breadcrumbs_with_title(Some(&outline.title)),
+                breadcrumbs: clean_breadcrumbs(route, Some(&outline.title)),
                 source_id: source_id.into(),
                 folder_id: route.page_folder_id(),
                 parent_id: route.parent_id(),
@@ -1757,22 +1774,13 @@ pub fn parse_cheese_season_directory(
 // Cheese Episode Selection & `/pugv/player/web/playurl` Stream Builder
 // ---------------------------------------------------------------------------
 
-fn locked_paid_message(
-    outline_title: &str,
-    ep_title: &str,
-    is_free_enroll: bool,
-    logged_in: bool,
-) -> String {
+fn locked_paid_message(outline_title: &str, ep_title: &str, is_free_enroll: bool) -> String {
+    let c_outline = clean_text(outline_title, 200);
+    let c_ep = clean_text(ep_title, 200);
     if is_free_enroll {
-        if logged_in {
-            format!("课时「{ep_title}」需先在 B站 免费报名课程《{outline_title}》后观看")
-        } else {
-            format!("课时「{ep_title}」需登录并在 B站 免费报名课程《{outline_title}》后观看")
-        }
-    } else if logged_in {
-        format!("课时「{ep_title}」为付费内容，当前账号尚未购买课程《{outline_title}》")
+        format!("课时「{c_ep}」需登录并在 B站 免费报名课程《{c_outline}》后观看")
     } else {
-        format!("课时「{ep_title}」为付费内容，请登录已购账号或在 B站 购买课程《{outline_title}》")
+        format!("课时「{c_ep}」需购买课程《{c_outline}》或登录已购账号后观看")
     }
 }
 
@@ -1842,7 +1850,7 @@ pub fn select_cheese_episode_meta(
     if chosen.access == CheeseEpisodeAccess::LockedPaid && !outline.payed {
         let is_free_enroll = outline.price_label.as_deref() == Some("免费");
         return Err(CheesePlayError {
-            message: locked_paid_message(&outline.title, &chosen.title, is_free_enroll, true),
+            message: locked_paid_message(&outline.title, &chosen.title, is_free_enroll),
             kind: SourceErrorKind::Auth,
         });
     }
@@ -1879,7 +1887,7 @@ pub fn select_cheese_episode_meta(
                 subtitle: pl_sub,
                 source_id: source_id.to_owned(),
                 entry_id: format!("cheese:ep:{}", ep.ep_id),
-                title: sanitize_text(&pl_title, 240),
+                title: clean_text(&pl_title, 240),
             });
         }
     }
@@ -1912,7 +1920,7 @@ pub fn select_cheese_episode_meta(
         is_cheese: true,
         up_mid: (outline.up_mid > 0).then_some(outline.up_mid),
         directory_folder_id: Some(format!("cheese:ss:{}", outline.season_id)),
-        title: sanitize_text(&full_title, 400),
+        title: clean_text(&full_title, 400),
         source_id: source_id.to_owned(),
         entry_id,
         playlist,
@@ -2086,18 +2094,23 @@ pub fn parse_cheese_playurl(
 ) -> Result<(ResolvedMedia, bool), CheesePlayError> {
     let code = json.get("code").and_then(Value::as_i64).unwrap_or(-1);
     if code != 0 {
-        let raw_msg = json
-            .get("message")
-            .or_else(|| json.get("msg"))
-            .and_then(Value::as_str)
-            .unwrap_or("无法获取课堂播放地址");
+        let raw_msg = {
+            let m = json
+                .get("message")
+                .or_else(|| json.get("msg"))
+                .and_then(Value::as_str)
+                .map(|s| clean_text(s, 200))
+                .filter(|s| !s.is_empty());
+            m.unwrap_or_else(|| "无法获取课堂播放地址".into())
+        };
         return match code {
             -403 | -10403 => {
-                let title = if meta.series_title.is_empty() {
+                let raw_title = if meta.series_title.is_empty() {
                     &meta.title
                 } else {
                     &meta.series_title
                 };
+                let title = clean_text(raw_title, 200);
                 let message = if session.is_authenticated() {
                     format!("该课堂课时需购买或报名《{title}》后观看（{raw_msg}）")
                 } else {
@@ -2193,17 +2206,6 @@ pub fn parse_cheese_playurl(
             Vec::new()
         };
         let active_variant = (candidates.len() > 1).then(|| chosen.variant_id.clone());
-        let fallback_urls: Vec<RemoteResource> = chosen
-            .urls
-            .iter()
-            .skip(1)
-            .take(2)
-            .map(|u| RemoteResource {
-                url: u.clone(),
-                headers: headers.clone(),
-                origin_grant: None,
-            })
-            .collect();
 
         let media = ResolvedMedia {
             start_position_secs: None,
@@ -2222,7 +2224,7 @@ pub fn parse_cheese_playurl(
                         headers,
                         origin_grant: None,
                     },
-                    fallback_urls,
+                    fallback_urls: Vec::new(),
                     identity: None,
                 },
                 variants,

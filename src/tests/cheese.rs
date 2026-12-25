@@ -44,10 +44,24 @@ fn is_valid_action_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+fn has_bidi_or_bom(s: &str) -> bool {
+    s.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+    })
+}
+
 fn assert_host_page_invariants(page: &SourcePage) {
     assert!(
-        !page.title.trim().is_empty(),
-        "page title must be non-blank"
+        !page.title.trim().is_empty() && !has_bidi_or_bom(&page.title),
+        "page title must be non-blank and bidi/BOM-free: {:?}",
+        page.title
     );
     if let Some(ref fid) = page.folder_id {
         assert!(!fid.is_empty() && fid.len() <= MAX_FOLDER_ID_BYTES);
@@ -61,20 +75,30 @@ fn assert_host_page_invariants(page: &SourcePage) {
     assert!(page.breadcrumbs.len() <= 16);
     for crumb in &page.breadcrumbs {
         assert!(!crumb.label.trim().is_empty() && crumb.label.len() <= 256);
-        assert!(!crumb.label.contains('\n'));
+        assert!(!crumb.label.contains('\n') && !has_bidi_or_bom(&crumb.label));
     }
     for entry in &page.entries {
         assert!(!entry.id.is_empty() && entry.id.len() <= MAX_FOLDER_ID_BYTES);
-        assert!(!entry.name.trim().is_empty() && !entry.name.contains('\n'));
+        assert!(
+            !entry.name.trim().is_empty()
+                && !entry.name.contains('\n')
+                && !has_bidi_or_bom(&entry.name)
+        );
+        if let Some(ref s) = entry.subtitle {
+            assert!(!s.is_empty() && !has_bidi_or_bom(s));
+        }
         if let Some(ref b) = entry.badge {
             assert!(
-                !b.is_empty() && b.len() <= MAX_BADGE_BYTES && !b.contains('\n'),
+                !b.is_empty()
+                    && b.len() <= MAX_BADGE_BYTES
+                    && !b.contains('\n')
+                    && !has_bidi_or_bom(b),
                 "invalid badge {b:?} ({} bytes)",
                 b.len()
             );
         }
         if let Some(ref d) = entry.description {
-            assert!(!d.is_empty() && d.len() <= 512);
+            assert!(!d.is_empty() && d.len() <= 512 && !has_bidi_or_bom(d));
         }
         if let Some(dur) = entry.duration {
             assert!((0.0..=604_800.0).contains(&dur));
@@ -880,6 +904,23 @@ fn playurl_supports_dash_mp4_preview_variants_locked_403_and_large_playlist_wind
     );
     assert!(prev_media.stream.variants.len() >= 2);
     assert_eq!(prev_media.stream.active_variant.as_deref(), Some("mp4.120"));
+    match &prev_media.stream.source {
+        StreamSource::DirectHttp {
+            primary,
+            fallback_urls,
+            identity,
+        } => {
+            assert!(
+                fallback_urls.is_empty() && identity.is_none(),
+                "RemoteFactory::direct rejects non-empty fallback_urls when identity is None"
+            );
+            assert!(
+                primary.headers.iter().any(|(k, v)| k == "Referer"
+                    && v == "https://www.bilibili.com/cheese/play/ep2832258")
+            );
+        }
+        other => panic!("expected DirectHttp for MP4 preview, got {other:?}"),
+    }
 
     let (prev_switched, _) =
         parse_cheese_playurl(&prev_json, &meta_prev, Some("mp4.116"), &prefs, &session)
@@ -889,10 +930,15 @@ fn playurl_supports_dash_mp4_preview_variants_locked_403_and_large_playlist_wind
         Some("mp4.116")
     );
 
-    // 3. Locked Paid (`status == 2` -> `SourceErrorKind::Auth` both in outline selection and `-403` playurl)
+    // 3. Locked Paid (`status == 2` -> `SourceErrorKind::Auth` with neutral wording covering logged-out & unpaid)
     let locked_sel_err = select_cheese_episode_meta(&outline, Some(2832255), None, "cheese")
         .expect_err("unpurchased status=2 must fail with Auth");
     assert_eq!(locked_sel_err.kind, SourceErrorKind::Auth);
+    assert!(
+        locked_sel_err.message.contains("购买") && locked_sel_err.message.contains("登录已购账号"),
+        "expected neutral auth wording, got: {}",
+        locked_sel_err.message
+    );
 
     let locked_json = load_cheese_fixture(
         "cheese_playurl_locked_ep2832255.json",
@@ -984,4 +1030,58 @@ fn course_card_to_entry_strips_bidi_bom_and_clamps_field_budgets() {
     assert_eq!(entry.actions.len(), 2);
     assert_eq!(entry.actions[0].id, "open_space_946974");
     assert_eq!(entry.actions[1].id, "copy_link");
+
+    // Also verify `SourcePage.title`, `breadcrumbs`, and `CheesePlayError.message` strip bidi/BOM:
+    let search_page = parse_cheese_search_page(
+        "cheese",
+        "\u{FEFF}摄影\u{200E}",
+        1,
+        &json!({"code": 0, "data": {"items": [], "page": {"next": false, "num": 1, "size": 20, "total": 0}}}),
+    )
+    .expect("search page with bidi keyword");
+    assert_host_page_invariants(&search_page);
+    assert_eq!(search_page.title, "课堂搜索：摄影");
+
+    let parent = FolderRoute::root(FolderNode::CheesePaid, "\u{FEFF}已购\u{200E}课程");
+    let course_route = parent.child(
+        FolderNode::CheeseSeason { season_id: 901 },
+        "\u{200F}测试课",
+    );
+    let bidi_season_json = json!({
+        "code": 0,
+        "data": {
+            "season_id": 901,
+            "title": "\u{FEFF}高阶\u{200E}算法\u{061C}课",
+            "subtitle": "\u{200F}系统掌握核心算法",
+            "cover": "https://archive.biliimg.com/bfs/archive/a.jpg",
+            "up_info": {"mid": 42, "uname": "\u{FEFF}算法讲师"},
+            "payment": {"price": 99.0, "price_format": "99"},
+            "user_status": {"payed": 0},
+            "sections": [{
+                "id": 1,
+                "title": "\u{FEFF}第一章\u{200E}",
+                "section_type": 0,
+                "episodes": [{
+                    "id": 90101,
+                    "aid": 10001,
+                    "cid": 20001,
+                    "index": 1,
+                    "title": "\u{FEFF}复杂度\u{200F}分析",
+                    "duration": 600,
+                    "status": 2,
+                    "playable": false,
+                    "play_way": 1
+                }]
+            }]
+        }
+    });
+    let bidi_dir = parse_cheese_season_directory("cheese", &course_route, None, &bidi_season_json)
+        .expect("bidi season directory");
+    assert_host_page_invariants(&bidi_dir);
+    assert_eq!(bidi_dir.title, "高阶算法课");
+
+    let bidi_outline = parse_cheese_season_outline(&bidi_season_json).expect("bidi outline");
+    let bidi_err = select_cheese_episode_meta(&bidi_outline, Some(90101), None, "cheese")
+        .expect_err("locked ep");
+    assert!(!has_bidi_or_bom(&bidi_err.message));
 }
