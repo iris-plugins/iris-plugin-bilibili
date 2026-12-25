@@ -859,27 +859,56 @@ fn bare_sessdata_login_waits_for_nav_persists_mid_and_filters_root_favorites() {
 }
 
 #[test]
-fn media_generation_advance_resubmits_interrupted_login_and_logout_secret_writes() {
+fn media_generation_advance_preserves_context_scoped_secrets_while_context_advance_resubmits_them()
+{
     let mut plugin = BilibiliPlugin::default();
     let mut host = MockHost::default();
 
-    // 1. Login SecretWrite interrupted by media generation advance is re-submitted without closing stale op.
+    // 1. Media-only and seek-only advances keep context-scoped `SecretWrite` alive in place (zero duplicate submit).
     let gen0_login_op = cookie_login(
         &mut plugin,
         &mut host,
         "SESSDATA=gen-login; DedeUserID=7788",
     );
-    let gen1 = Generation {
+    let media_gen = Generation {
         media: Id(1),
-        ..Generation::default()
+        seek: Id(2),
+        context: Id(0),
     };
     plugin
         .event(
             HostEvent::Window {
                 window: Id(1),
-                generation: gen1,
+                generation: media_gen,
                 body: Box::new(HostEvent::MediaOpened {
-                    generation: gen1,
+                    generation: media_gen,
+                    snapshot: Default::default(),
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    assert!(!host.closed.contains(&gen0_login_op));
+    assert!(
+        host.tasks.is_empty(),
+        "media/seek advance must preserve live context-scoped SecretWrite without duplicate re-submission"
+    );
+
+    // 2. Context generation advance revokes `context_cancel` on the host -> plugin drops stale op
+    // without calling `host.close` and re-submits the interrupted Login SecretWrite in the new context.
+    let ctx1_gen = Generation {
+        media: Id(1),
+        seek: Id(2),
+        context: Id(1),
+    };
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: ctx1_gen,
+                body: Box::new(HostEvent::MediaOpened {
+                    generation: ctx1_gen,
                     snapshot: Default::default(),
                 }),
             },
@@ -889,9 +918,9 @@ fn media_generation_advance_resubmits_interrupted_login_and_logout_secret_writes
         .unwrap();
     assert!(
         !host.closed.contains(&gen0_login_op),
-        "must not close host-revoked old-generation handle"
+        "must not close host-revoked old-context handle"
     );
-    let (gen1_login_op, retry_task) = host.pop();
+    let (ctx1_login_op, retry_task) = host.pop();
     assert!(matches!(
         retry_task,
         Task::SecretWrite { value: Some(_), .. }
@@ -901,8 +930,8 @@ fn media_generation_advance_resubmits_interrupted_login_and_logout_secret_writes
         .event(
             HostEvent::Window {
                 window: Id(1),
-                generation: gen1,
-                body: Box::new(done(gen1_login_op, json!({"ok":{"stored":true}}))),
+                generation: ctx1_gen,
+                body: Box::new(done(ctx1_login_op, json!({"ok":{"stored":true}}))),
             },
             &mut host,
             NOW,
@@ -915,32 +944,33 @@ fn media_generation_advance_resubmits_interrupted_login_and_logout_secret_writes
         HostCommand::CloseModal { id: Some(id) } if id == "bili.login"
     )));
 
-    // 2. Logout SecretWrite(None) interrupted by media generation advance is also re-submitted.
+    // 3. Logout SecretWrite(None) interrupted by context generation advance is also re-submitted.
     plugin
         .event(
             HostEvent::Window {
                 window: Id(1),
-                generation: gen1,
+                generation: ctx1_gen,
                 body: Box::new(action("logout")),
             },
             &mut host,
             NOW,
         )
         .unwrap();
-    let (gen1_logout_op, logout_task) = host.pop();
+    let (ctx1_logout_op, logout_task) = host.pop();
     assert!(matches!(logout_task, Task::SecretWrite { value: None, .. }));
 
-    let gen2 = Generation {
+    let ctx2_gen = Generation {
         media: Id(2),
-        ..Generation::default()
+        seek: Id(0),
+        context: Id(2),
     };
     plugin
         .event(
             HostEvent::Window {
                 window: Id(1),
-                generation: gen2,
+                generation: ctx2_gen,
                 body: Box::new(HostEvent::MediaOpened {
-                    generation: gen2,
+                    generation: ctx2_gen,
                     snapshot: Default::default(),
                 }),
             },
@@ -948,8 +978,8 @@ fn media_generation_advance_resubmits_interrupted_login_and_logout_secret_writes
             NOW,
         )
         .unwrap();
-    assert!(!host.closed.contains(&gen1_logout_op));
-    let (_gen2_logout_op, retry_logout_task) = host.pop();
+    assert!(!host.closed.contains(&ctx1_logout_op));
+    let (_ctx2_logout_op, retry_logout_task) = host.pop();
     assert!(matches!(
         retry_logout_task,
         Task::SecretWrite { value: None, .. }

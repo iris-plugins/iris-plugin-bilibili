@@ -244,6 +244,15 @@ pub(crate) enum HttpFlow {
     },
 }
 
+impl HttpFlow {
+    pub(crate) const fn is_media_enhancement(&self) -> bool {
+        matches!(
+            self,
+            Self::DanmakuXml { .. } | Self::PlayerV2 { .. } | Self::SubtitleBcc { .. }
+        )
+    }
+}
+
 pub(crate) struct ActiveHttp {
     pub op: Id,
     pub stream: Option<Id>,
@@ -377,7 +386,9 @@ impl BilibiliPlugin {
                     {
                         self.prefs = saved;
                     }
+                    return Ok(Vec::new());
                 }
+                flows::reap_orphan_completion_handles(&result, host);
                 Ok(Vec::new())
             }
             HostEvent::Window {
@@ -391,20 +402,28 @@ impl BilibiliPlugin {
                 let mut state = self.windows.remove(&window).unwrap_or_default();
                 let mut interrupted_browses = Vec::new();
                 if state.generation != generation {
-                    let same_context = state.generation.context == generation.context;
-                    // The host has already revoked old-generation handles; clear local
-                    // scoped tracking without calling host.close on stale IDs.
-                    interrupted_browses = state
-                        .discard_scoped(same_context && !state.account_reset, self.account_epoch);
-                    if !same_context {
-                        state.browse_page = None;
-                        state.browse_seen.clear();
-                        state.browse_cursors.clear();
-                    }
-                    if state.generation.media != generation.media {
-                        state.active_cid = None;
-                        state.danmaku.clear();
-                        state.overlay_window = None;
+                    let context_changed = state.generation.context != generation.context;
+                    let media_changed = state.generation.media != generation.media;
+                    let seek_changed = state.generation.seek != generation.seek;
+                    if context_changed {
+                        // Host revoked both `scope.context_cancel` (`Http*`, `Secret*`, `State*`)
+                        // and `scope.cancel` (`Artifact*`); drop stale tracking without `host.close`.
+                        interrupted_browses =
+                            state.on_context_changed(!state.account_reset, self.account_epoch);
+                        if media_changed {
+                            state.active_cid = None;
+                            state.danmaku.clear();
+                            state.overlay_window = None;
+                        }
+                    } else if media_changed {
+                        // `Http*`, `Secret*`, and `State*` are context-scoped and survive `media`
+                        // advances; explicitly close only old-media enhancement HTTP jobs to release
+                        // `ControlHttp` slots immediately, and drop host-revoked `Artifact*` `sub_jobs`.
+                        state.on_media_changed_in_context(host);
+                    } else if seek_changed {
+                        // Current-media `Http*` jobs (including danmaku/subtitle downloads) and
+                        // `Secret*` survive `seek` advances; re-stage host-revoked `Artifact*` `sub_jobs`.
+                        state.on_seek_changed_in_media(host);
                     }
                     state.generation = generation;
                 }
@@ -971,16 +990,7 @@ impl BilibiliPlugin {
                     .pending_wbi_playurl
                     .retain(|p| p.request_id != request_id);
                 state.parallel_resolves.remove(&request_id);
-                let ids: Vec<Id> = state
-                    .http_jobs
-                    .iter()
-                    .filter_map(|(op, job)| (job.request_id == Some(request_id)).then_some(*op))
-                    .collect();
-                for op in ids {
-                    if let Some(job) = state.http_jobs.remove(&op) {
-                        job.cancel(host);
-                    }
-                }
+                state.cancel_request_http_jobs(request_id, host);
                 Ok(Vec::new())
             }
             HostEvent::Completed {
@@ -1041,11 +1051,9 @@ impl BilibiliPlugin {
             )),
             HostEvent::MediaOpened { snapshot, .. } => {
                 self.save_watch_progress(state, host, now_secs, true);
+                state.cancel_media_enhancements_same_gen(host);
                 state.active_media = snapshot.media;
                 state.overlay_gen = state.generation;
-                state.danmaku.clear();
-                state.active_cid = None;
-                state.needs_wbi_player_v2 = false;
                 let mut cmds = Vec::new();
                 let resolved = snapshot
                     .uri
@@ -1174,6 +1182,7 @@ impl BilibiliPlugin {
             }
             HostEvent::MediaClosed { .. } => {
                 self.save_watch_progress(state, host, now_secs, true);
+                state.cancel_media_enhancements_same_gen(host);
                 if state.now_playing.take().is_some() {
                     Ok(self.sync_ui(state))
                 } else {

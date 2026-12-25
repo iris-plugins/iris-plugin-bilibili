@@ -85,6 +85,7 @@ impl BilibiliPlugin {
                                     manual,
                                 },
                                 e,
+                                host,
                             ));
                         }
                     }
@@ -518,7 +519,7 @@ impl BilibiliPlugin {
                 state.qr = None;
                 Vec::new()
             }
-            Err(e) => self.fail_http_flow(state, flow, e),
+            Err(e) => self.fail_http_flow(state, flow, e, host),
         }
     }
 

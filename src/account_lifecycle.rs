@@ -1,15 +1,18 @@
-//! Revoke account work before deleting credentials, including work in other windows.
-use crate::{BilibiliPlugin, HttpFlow, PendingWbiBrowse, WindowState, auth::StoredSession, ui};
+//! Revoke account work before deleting credentials, including work in other windows,
+//! and align per-window handle cleanup with Iris's 3-tuple `Generation { media, seek, context }` scope contract.
+use crate::{
+    BilibiliPlugin, HttpFlow, PendingSubtitleArtifact, PendingWbiBrowse, WindowState,
+    auth::StoredSession, ui,
+};
 use iris_plugin_sdk::{
     api::{
         SourceErrorKind,
         v2::{
             HostCommand, HostEvent, Id,
-            task::{CredentialBucket, Task},
-            task_result::{ArtifactResult, ArtifactWriterResult, HttpResult, ReadResult},
+            task::{ArtifactFormat, CredentialBucket, Task},
         },
     },
-    client::{Host, completed},
+    client::Host,
     serde_json::{self, Value},
     source::source_error,
 };
@@ -30,10 +33,11 @@ pub(crate) enum InterruptedSecret {
 }
 
 impl WindowState {
-    /// Drop local scoped tracking after the host has already revoked old-generation handles,
-    /// recording any unacknowledged credential write so it is re-submitted in the new scope
-    /// and optionally returning live-context browse requests to re-issue.
-    pub(super) fn discard_scoped(
+    /// Drop local context-scoped and media-scoped tracking after `generation.context` advanced
+    /// (the host already revoked both `scope.context_cancel` and `scope.cancel`, so stale IDs
+    /// must not be passed to `host.close`), recording any unacknowledged credential write so it
+    /// is re-submitted in the new context and optionally returning browse requests to re-issue.
+    pub(super) fn on_context_changed(
         &mut self,
         preserve_browses: bool,
         account_epoch: u64,
@@ -87,6 +91,9 @@ impl WindowState {
         self.pending_subtitles.clear();
         self.pending_wbi_playurl.clear();
         self.parallel_resolves.clear();
+        self.browse_page = None;
+        self.browse_seen.clear();
+        self.browse_cursors.clear();
         if let Some((_, account_epoch, session, close_modal)) = self.secret_write_op.take() {
             self.interrupted_secret = Some(InterruptedSecret::Login {
                 account_epoch,
@@ -108,6 +115,97 @@ impl WindowState {
         }
         self.needs_wbi_player_v2 = false;
         preserved
+    }
+
+    /// Handles a `generation.media` advance within the same `generation.context`:
+    /// - Context-scoped `http_jobs` (`Browse`, `Nav`, `Qr*`, `Heartbeat`, `Resolve*`, etc.) and
+    ///   `secret_*_op` remain live on the host and stay intact in place.
+    /// - Old-media enhancement HTTP jobs (`DanmakuXml`, `PlayerV2`, `SubtitleBcc`) are explicitly
+    ///   cancelled via `host.close` so their `ControlHttp` slots release immediately.
+    /// - `ArtifactBegin`/`ArtifactWrite` (`sub_jobs`) were already revoked by the host's
+    ///   `scope.cancel` on `media` advance and are dropped without calling `host.close`.
+    pub(super) fn on_media_changed_in_context(&mut self, host: &mut impl Host) {
+        self.cancel_enhancement_http_jobs(host);
+        self.sub_jobs.clear();
+        self.pending_subtitles.clear();
+        self.active_cid = None;
+        self.danmaku.clear();
+        self.overlay_window = None;
+        self.needs_wbi_player_v2 = false;
+    }
+
+    /// Handles a `generation.seek` advance within the same `generation.context` and `generation.media`:
+    /// - All `http_jobs` (including current-media `DanmakuXml`, `PlayerV2`, `SubtitleBcc`) and
+    ///   `secret_*_op` survive on the host and stay untouched.
+    /// - `ArtifactBegin`/`ArtifactWrite` (`sub_jobs`) were revoked by the host's `scope.cancel`
+    ///   on `seek` advance; drop old artifact IDs without `host.close` and re-stage their VTT bytes
+    ///   in the new seek generation so early seeks never drop subtitles.
+    pub(super) fn on_seek_changed_in_media(&mut self, host: &mut impl Host) {
+        let old_subs = std::mem::take(&mut self.sub_jobs);
+        for (_, sub_job) in old_subs {
+            if self.active_media == Some(sub_job.media)
+                && !sub_job.vtt_bytes.is_empty()
+                && self.sub_jobs.len() < 4
+                && let Ok(op) = host.submit(&Task::ArtifactBegin {
+                    format: ArtifactFormat::WebVtt,
+                })
+            {
+                self.sub_jobs.insert(
+                    op,
+                    PendingSubtitleArtifact {
+                        op,
+                        writer: None,
+                        media: sub_job.media,
+                        sub: sub_job.sub,
+                        vtt_bytes: sub_job.vtt_bytes,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Cancels in-flight media-enhancement HTTP jobs (`ControlHttp`) and closes any same-generation
+    /// subtitle artifact jobs when media closes (or before opening a replacement media in the same generation).
+    pub(crate) fn cancel_media_enhancements_same_gen(&mut self, host: &mut impl Host) {
+        self.cancel_enhancement_http_jobs(host);
+        for (_, sub) in std::mem::take(&mut self.sub_jobs) {
+            host.close(sub.op);
+            if let Some(writer) = sub.writer {
+                host.close(writer);
+            }
+        }
+        self.pending_subtitles.clear();
+        self.active_media = None;
+        self.active_cid = None;
+        self.danmaku.clear();
+        self.overlay_window = None;
+        self.needs_wbi_player_v2 = false;
+    }
+
+    fn cancel_enhancement_http_jobs(&mut self, host: &mut impl Host) {
+        let ids: Vec<Id> = self
+            .http_jobs
+            .iter()
+            .filter_map(|(op, job)| job.flow.is_media_enhancement().then_some(*op))
+            .collect();
+        for op in ids {
+            if let Some(job) = self.http_jobs.remove(&op) {
+                job.cancel(host);
+            }
+        }
+    }
+
+    pub(crate) fn cancel_request_http_jobs(&mut self, request_id: Id, host: &mut impl Host) {
+        let ids: Vec<Id> = self
+            .http_jobs
+            .iter()
+            .filter_map(|(op, job)| (job.request_id == Some(request_id)).then_some(*op))
+            .collect();
+        for op in ids {
+            if let Some(job) = self.http_jobs.remove(&op) {
+                job.cancel(host);
+            }
+        }
     }
 
     pub(super) fn clear_scoped(&mut self, host: &mut impl Host) {
@@ -347,34 +445,8 @@ impl BilibiliPlugin {
         if !std::mem::take(&mut state.account_reset) {
             return Vec::new();
         }
-        // Retire handles only in their owning window, including newly delivered
-        // resources that did not exist when another window logged out or switched accounts.
-        if let Some(HostEvent::Completed {
-            operation_id,
-            result,
-            ..
-        }) = event
-        {
-            if let Some(job) = state.http_jobs.get(operation_id) {
-                if job.stream.is_none() {
-                    if let Ok(HttpResult::Response { stream_handle, .. }) =
-                        completed(result.clone())
-                    {
-                        host.close(stream_handle);
-                    }
-                } else if let Ok(read) = completed::<ReadResult>(result.clone()) {
-                    host.close(read.blob);
-                }
-            } else if let Some(job) = state.sub_jobs.get(operation_id) {
-                if job.writer.is_none() {
-                    if let Ok(opened) = completed::<ArtifactWriterResult>(result.clone()) {
-                        host.close(opened.artifact_writer);
-                    }
-                } else if let Ok(artifact) = completed::<ArtifactResult>(result.clone()) {
-                    host.close(artifact.artifact);
-                }
-            }
-        }
+        // Any handle carried by an incoming `HostEvent::Completed` is reaped once by
+        // `handle_completed` -> `reap_orphan_completion_handles` right after `clear_scoped`.
         let cancelled = match event {
             Some(HostEvent::RequestCancelled { request_id }) => Some(*request_id),
             _ => None,

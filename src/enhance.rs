@@ -248,6 +248,10 @@ impl BilibiliPlugin {
             let Ok(opened) = completed::<ArtifactWriterResult>(result) else {
                 return Vec::new();
             };
+            if state.active_media != Some(sub_job.media) {
+                host.close(opened.artifact_writer);
+                return Vec::new();
+            }
             let Ok(blob) = host.blob(&sub_job.vtt_bytes) else {
                 host.close(opened.artifact_writer);
                 return Vec::new();
@@ -261,7 +265,6 @@ impl BilibiliPlugin {
             if let Ok(next_op) = write_res {
                 sub_job.op = next_op;
                 sub_job.writer = Some(opened.artifact_writer);
-                sub_job.vtt_bytes.clear();
                 state.sub_jobs.insert(next_op, sub_job);
             } else {
                 host.close(opened.artifact_writer);

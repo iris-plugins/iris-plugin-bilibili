@@ -13,7 +13,9 @@ use iris_plugin_sdk::{
         v2::{
             ErrorCode, HostCommand, Id, LogLevel,
             task::Task,
-            task_result::{HttpResult, ReadResult, StoreWrite},
+            task_result::{
+                ArtifactResult, ArtifactWriterResult, HttpResult, ReadResult, StoreWrite,
+            },
         },
     },
     client::{Host, completed},
@@ -25,6 +27,23 @@ use std::collections::BTreeMap;
 
 const MAX_HTTP_BODY: usize = 8 * 1024 * 1024;
 const MAX_EMPTY_BROWSE_HOPS: u8 = 4;
+
+/// Fail-closed reaper closing any acknowledged host handle (`HttpHandle`, `Blob`,
+/// `ArtifactWriter`, or `Artifact`) inside an untracked/orphaned `HostEvent::Completed` payload.
+pub(crate) fn reap_orphan_completion_handles(result: &Value, host: &mut impl Host) {
+    if let Ok(
+        HttpResult::Response { stream_handle, .. } | HttpResult::Upload { stream_handle, .. },
+    ) = completed::<HttpResult>(result.clone())
+    {
+        host.close(stream_handle);
+    } else if let Ok(read) = completed::<ReadResult>(result.clone()) {
+        host.close(read.blob);
+    } else if let Ok(opened) = completed::<ArtifactWriterResult>(result.clone()) {
+        host.close(opened.artifact_writer);
+    } else if let Ok(done) = completed::<ArtifactResult>(result.clone()) {
+        host.close(done.artifact);
+    }
+}
 
 impl BilibiliPlugin {
     #[allow(clippy::too_many_arguments)]
@@ -256,6 +275,7 @@ impl BilibiliPlugin {
         }
 
         let Some(mut job) = state.http_jobs.remove(&op) else {
+            reap_orphan_completion_handles(&result, host);
             return Ok(Vec::new());
         };
         if job.stream.is_none() {
@@ -289,21 +309,22 @@ impl BilibiliPlugin {
                             if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                                 self.pump_next_subtitle(state, host);
                             }
-                            return Ok(self.fail_http_flow(state, job.flow, e));
+                            return Ok(self.fail_http_flow(state, job.flow, e, host));
                         }
                     }
                 }
-                Ok(_) => {
+                Ok(HttpResult::Upload { stream_handle, .. }) => {
+                    host.close(stream_handle);
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return Ok(self.fail_http_flow(state, job.flow, ErrorCode::BadState));
+                    return Ok(self.fail_http_flow(state, job.flow, ErrorCode::BadState, host));
                 }
                 Err(e) => {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return Ok(self.fail_http_flow(state, job.flow, e));
+                    return Ok(self.fail_http_flow(state, job.flow, e, host));
                 }
             }
         }
@@ -318,7 +339,12 @@ impl BilibiliPlugin {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return Ok(self.fail_http_flow(state, job.flow, ErrorCode::QuotaExceeded));
+                    return Ok(self.fail_http_flow(
+                        state,
+                        job.flow,
+                        ErrorCode::QuotaExceeded,
+                        host,
+                    ));
                 }
                 job.body.extend_from_slice(&chunk);
                 if read.eof {
@@ -342,7 +368,7 @@ impl BilibiliPlugin {
                         if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                             self.pump_next_subtitle(state, host);
                         }
-                        Ok(self.fail_http_flow(state, job.flow, e))
+                        Ok(self.fail_http_flow(state, job.flow, e, host))
                     }
                 }
             }
@@ -353,7 +379,7 @@ impl BilibiliPlugin {
                 if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                     self.pump_next_subtitle(state, host);
                 }
-                Ok(self.fail_http_flow(state, job.flow, e))
+                Ok(self.fail_http_flow(state, job.flow, e, host))
             }
         }
     }
@@ -363,6 +389,7 @@ impl BilibiliPlugin {
         state: &mut WindowState,
         flow: HttpFlow,
         code: ErrorCode,
+        host: &mut impl Host,
     ) -> Vec<HostCommand> {
         let denied_hint = "（请在设置 → 插件中确认已授予哔哩哔哩网络访问权限）";
         match flow {
@@ -457,6 +484,7 @@ impl BilibiliPlugin {
             | HttpFlow::ResolveVodPlay { request_id, .. }
             | HttpFlow::ResolveLivePlay { request_id, .. } => {
                 state.parallel_resolves.remove(&request_id);
+                state.cancel_request_http_jobs(request_id, host);
                 vec![source_error(
                     request_id,
                     if code == ErrorCode::Denied {
@@ -496,7 +524,7 @@ impl BilibiliPlugin {
         now_secs: u64,
     ) -> Vec<HostCommand> {
         if matches!(job.flow, HttpFlow::BrowseFavCollected { .. }) && job.status >= 400 {
-            return self.fail_http_flow(state, job.flow, ErrorCode::BadState);
+            return self.fail_http_flow(state, job.flow, ErrorCode::BadState, host);
         }
         if !matches!(job.flow, HttpFlow::ShortRedirect { .. }) {
             let decoded = match danmaku::decode_http_body(&job.headers, &job.body, MAX_HTTP_BODY) {
@@ -505,7 +533,7 @@ impl BilibiliPlugin {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return self.fail_http_flow(state, job.flow, ErrorCode::Unsupported);
+                    return self.fail_http_flow(state, job.flow, ErrorCode::Unsupported, host);
                 }
             };
             return self.finish_decoded_http(state, job.flow, job.headers, decoded, host, now_secs);
@@ -564,7 +592,7 @@ impl BilibiliPlugin {
             }
             other => {
                 let Ok(json) = serde_json::from_slice::<Value>(&body) else {
-                    return self.fail_http_flow(state, other, ErrorCode::InvalidArgument);
+                    return self.fail_http_flow(state, other, ErrorCode::InvalidArgument, host);
                 };
                 self.finish_json_flow(state, other, &json, &headers, host, now_secs)
             }

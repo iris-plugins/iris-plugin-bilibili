@@ -936,3 +936,601 @@ fn full_pipeline_bili_user_search_up_space_lists_cheese_and_inline_actions() {
         } if source_id == "recommend" && fid == "space:946974"
     )));
 }
+
+/// Host-accurate `ControlHttp` (`max = 8`) & handle-accounting mock reproducing
+/// `iris_plugin_host::NetworkExecutor::new_control` (`http_context_scoped = true`) where
+/// `HttpStart`/`HttpRead` handles survive `generation.media` and `generation.seek` advances
+/// and stay reserved in `Ledger` until explicitly closed by the guest via `host.close(...)`.
+#[derive(Default)]
+struct LedgerMockHost {
+    next: u64,
+    tasks: VecDeque<(Id, Task)>,
+    pending_http_starts: BTreeSet<Id>,
+    live_http_streams: BTreeSet<Id>,
+    closed_streams_once: BTreeSet<Id>,
+    live_blobs: BTreeMap<Id, Vec<u8>>,
+    live_artifact_ops: BTreeSet<Id>,
+    live_artifact_writers: BTreeSet<Id>,
+    peak_control_http: usize,
+}
+
+impl LedgerMockHost {
+    const CONTROL_HTTP_QUOTA: usize = 8;
+
+    fn fresh_id(&mut self) -> Id {
+        self.next += 1;
+        Id(self.next)
+    }
+
+    fn live_control_http(&self) -> usize {
+        self.pending_http_starts.len() + self.live_http_streams.len()
+    }
+
+    fn record_peak(&mut self) {
+        self.peak_control_http = self.peak_control_http.max(self.live_control_http());
+    }
+
+    /// Simulates `scope.cancel` on `media` or `seek` advance: revokes `ArtifactBegin`/`ArtifactWrite`
+    /// handles ONLY; `pending_http_starts` and `live_http_streams` are `context_scoped` and remain live!
+    fn on_host_media_or_seek_advance(&mut self) {
+        self.live_artifact_ops.clear();
+        self.live_artifact_writers.clear();
+    }
+
+    /// Delivers `HttpResult::Response { stream_handle }` for `start_op`, transferring the
+    /// `ControlHttp` reservation from `start_op` to the acknowledged `stream_handle`.
+    fn deliver_http_response(
+        &mut self,
+        plugin: &mut BilibiliPlugin,
+        cur_gen: Generation,
+        start_op: Id,
+        status: u16,
+    ) -> (Id, Vec<HostCommand>) {
+        // Note: if the guest already called `host.close(start_op)` before delivery, the host
+        // may still race a queued completion; simulate acknowledged stream_handle allocation!
+        self.pending_http_starts.remove(&start_op);
+        assert!(
+            self.live_control_http() < Self::CONTROL_HTTP_QUOTA,
+            "ControlHttp quota 8/8 exceeded on response delivery"
+        );
+        let stream_handle = self.fresh_id();
+        self.live_http_streams.insert(stream_handle);
+        self.record_peak();
+        let cmds = plugin
+            .event(
+                HostEvent::Window {
+                    window: Id(1),
+                    generation: cur_gen,
+                    body: Box::new(HostEvent::Completed {
+                        operation_id: start_op,
+                        generation: cur_gen,
+                        result: json!({
+                            "ok": {
+                                "state": "response",
+                                "stream_handle": stream_handle.0.to_string(),
+                                "status": status,
+                                "url": "https://api.bilibili.com/mock",
+                                "headers": [],
+                                "written": null
+                            }
+                        }),
+                    }),
+                },
+                self,
+                NOW,
+            )
+            .unwrap();
+        (stream_handle, cmds)
+    }
+
+    fn deliver_http_read_eof(
+        &mut self,
+        plugin: &mut BilibiliPlugin,
+        cur_gen: Generation,
+        read_op: Id,
+        body: &[u8],
+    ) -> Vec<HostCommand> {
+        let blob = self.blob(body).unwrap();
+        plugin
+            .event(
+                HostEvent::Window {
+                    window: Id(1),
+                    generation: cur_gen,
+                    body: Box::new(HostEvent::Completed {
+                        operation_id: read_op,
+                        generation: cur_gen,
+                        result: json!({
+                            "ok": {
+                                "eof": true,
+                                "blob": blob.0.to_string()
+                            }
+                        }),
+                    }),
+                },
+                self,
+                NOW,
+            )
+            .unwrap()
+    }
+}
+
+impl Host for LedgerMockHost {
+    fn submit(&mut self, task: &Task) -> Result<Id, ErrorCode> {
+        match task {
+            Task::HttpStart { .. } => {
+                if self.live_control_http() >= Self::CONTROL_HTTP_QUOTA {
+                    return Err(ErrorCode::QuotaExceeded);
+                }
+                let id = self.fresh_id();
+                self.pending_http_starts.insert(id);
+                self.record_peak();
+                self.tasks.push_back((id, task.clone()));
+                Ok(id)
+            }
+            Task::ArtifactBegin { .. } | Task::ArtifactWrite { .. } => {
+                let id = self.fresh_id();
+                self.live_artifact_ops.insert(id);
+                self.tasks.push_back((id, task.clone()));
+                Ok(id)
+            }
+            _ => {
+                let id = self.fresh_id();
+                self.tasks.push_back((id, task.clone()));
+                Ok(id)
+            }
+        }
+    }
+
+    fn blob(&mut self, bytes: &[u8]) -> Result<Id, ErrorCode> {
+        let id = self.fresh_id();
+        self.live_blobs.insert(id, bytes.to_vec());
+        Ok(id)
+    }
+
+    fn take_blob(&mut self, id: Id) -> Result<Vec<u8>, ErrorCode> {
+        self.live_blobs.remove(&id).ok_or(ErrorCode::StaleHandle)
+    }
+
+    fn close(&mut self, id: Id) {
+        if self.pending_http_starts.remove(&id) {
+            return;
+        }
+        if self.live_http_streams.remove(&id) {
+            assert!(
+                self.closed_streams_once.insert(id),
+                "double-close on stream_handle {id:?}"
+            );
+            return;
+        }
+        assert!(
+            !self.closed_streams_once.contains(&id),
+            "double-close on already closed stream_handle {id:?}"
+        );
+        if self.live_blobs.remove(&id).is_some() {
+            return;
+        }
+        if self.live_artifact_ops.remove(&id) {
+            return;
+        }
+        let _ = self.live_artifact_writers.remove(&id);
+    }
+
+    fn random(&mut self, bytes: &mut [u8]) -> Result<(), ErrorCode> {
+        bytes.fill(0x5A);
+        Ok(())
+    }
+}
+
+#[test]
+fn rapid_media_switches_seeks_closes_and_account_resets_never_leak_control_http_or_exceed_quota() {
+    let mut plugin = authed_warm_plugin();
+    let mut host = LedgerMockHost::default();
+
+    // Seed 25 distinct BV -> cid mappings so `MediaOpened` immediately fires `DanmakuXml` + `PlayerV2`.
+    for cycle in 1..=25u64 {
+        let bvid = format!("BV1{:09}", cycle);
+        let meta = playback::VideoMeta {
+            bvid: bvid.clone(),
+            aid: 10_000 + cycle,
+            cid: 90_000 + cycle,
+            title: format!("压力测试视频 {cycle}"),
+            source_id: "recommend".into(),
+            entry_id: bvid.clone(),
+            ..Default::default()
+        };
+        let mut st = plugin.windows.remove(&Id(1)).unwrap_or_default();
+        plugin.remember_cid(&mut st, &meta, &bvid);
+        plugin.windows.insert(Id(1), st);
+    }
+
+    let mut cur_gen = Generation::default();
+
+    // Start a long-lived `SourceBrowse` (`popular`) before rapid video switching begins.
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: cur_gen,
+                body: Box::new(HostEvent::SourceBrowse {
+                    request_id: Id(9000),
+                    source_id: "popular".into(),
+                    folder_id: None,
+                    page: None,
+                    query: None,
+                    filters: BTreeMap::new(),
+                }),
+            },
+            &mut host,
+            NOW,
+        )
+        .unwrap();
+    let (browse_start_op, browse_task) = host.tasks.pop_front().unwrap();
+    assert!(matches!(browse_task, Task::HttpStart { url, .. } if url.contains("/popular")));
+
+    let mut late_orphans: Vec<Id> = Vec::new();
+    let mut seek_counter = 0u64;
+
+    for cycle in 1..=25u64 {
+        cur_gen.media = Id(cycle);
+        host.on_host_media_or_seek_advance();
+        let bvid = format!("BV1{:09}", cycle);
+
+        // Open video `cycle` -> cancels previous cycle's enhancement HTTP jobs immediately!
+        plugin
+            .event(
+                HostEvent::Window {
+                    window: Id(1),
+                    generation: cur_gen,
+                    body: Box::new(HostEvent::MediaOpened {
+                        generation: cur_gen,
+                        snapshot: PlaybackSnapshot {
+                            media: Some(Id(500 + cycle)),
+                            uri: Some(format!("iris-plugin://community.bilibili/recommend/{bvid}")),
+                            duration: 300.0,
+                            ..Default::default()
+                        },
+                    }),
+                },
+                &mut host,
+                NOW + cycle * 1000,
+            )
+            .unwrap();
+
+        // Drain any late orphaned `HttpStart` from the previous cycle to verify `reap_orphan_completion_handles`!
+        for orphan_op in std::mem::take(&mut late_orphans) {
+            let (orphan_stream, _) =
+                host.deliver_http_response(&mut plugin, cur_gen, orphan_op, 200);
+            assert!(
+                !host.live_http_streams.contains(&orphan_stream),
+                "reap_orphan_completion_handles must immediately close late stream_handle"
+            );
+            // Also verify late orphaned `ReadResult` blob is immediately closed.
+            let orphan_blob = host.blob(b"late-chunk").unwrap();
+            plugin
+                .event(
+                    HostEvent::Window {
+                        window: Id(1),
+                        generation: cur_gen,
+                        body: Box::new(HostEvent::Completed {
+                            operation_id: Id(999_000 + cycle),
+                            generation: cur_gen,
+                            result: json!({
+                                "ok": {
+                                    "eof": false,
+                                    "blob": orphan_blob.0.to_string()
+                                }
+                            }),
+                        }),
+                    },
+                    &mut host,
+                    NOW + cycle * 1000,
+                )
+                .unwrap();
+            assert!(
+                !host.live_blobs.contains_key(&orphan_blob),
+                "reap_orphan_completion_handles must immediately close late ReadResult blob"
+            );
+        }
+
+        let mut dm_op_opt = None;
+        let mut pv2_op_opt = None;
+        let mut hb_ops = Vec::new();
+        while let Some((tid, t)) = host.tasks.pop_front() {
+            match t {
+                Task::HttpStart { url, .. } if url.contains("/x/v1/dm/list.so") => {
+                    dm_op_opt = Some(tid);
+                }
+                Task::HttpStart { url, .. } if url.contains("/x/player/wbi/v2") => {
+                    pv2_op_opt = Some(tid);
+                }
+                Task::HttpStart { url, .. } if url.contains("/heartbeat") => {
+                    hb_ops.push(tid);
+                }
+                Task::StateWrite { .. } => {}
+                other => panic!("unexpected task after MediaOpened: {other:?}"),
+            }
+        }
+        for hb_op in hb_ops {
+            let (_hb_s, _) = host.deliver_http_response(&mut plugin, cur_gen, hb_op, 200);
+            let (hb_r, _) = host.tasks.pop_front().unwrap();
+            host.deliver_http_read_eof(&mut plugin, cur_gen, hb_r, br#"{"code":0}"#);
+        }
+        let dm_op = dm_op_opt.expect("expected DanmakuXml");
+        let pv2_op = pv2_op_opt.expect("expected PlayerV2");
+
+        // Advance `DanmakuXml` into `HttpRead` (`stream_handle` allocated!) BEFORE switching or seeking.
+        let (dm_stream, _) = host.deliver_http_response(&mut plugin, cur_gen, dm_op, 200);
+        let (_dm_read_op, dm_read_task) =
+            host.tasks.pop_front().expect("expected Danmaku HttpRead");
+        assert!(matches!(dm_read_task, Task::HttpRead { handle, .. } if handle == dm_stream));
+        assert!(host.live_http_streams.contains(&dm_stream));
+
+        if cycle % 2 == 0 {
+            // Complete `PlayerV2` with a subtitle track -> starts `SubtitleBcc` -> `ArtifactBegin`,
+            // then SEEK mid-`ArtifactBegin` and verify subtitle re-stages & attaches cleanly!
+            let (_pv2_stream, _) = host.deliver_http_response(&mut plugin, cur_gen, pv2_op, 200);
+            let (pv2_read_op, _) = host.tasks.pop_front().unwrap();
+            host.deliver_http_read_eof(
+                &mut plugin,
+                cur_gen,
+                pv2_read_op,
+                r#"{"code":0,"data":{"subtitle":{"subtitles":[{"lan":"zh-CN","lan_doc":"中文","subtitle_url":"https://aisubtitle.hdslb.com/bfs/subtitle/test.json"}]}}}"#
+                    .as_bytes(),
+            );
+            let (sub_http_op, _) = host
+                .tasks
+                .pop_front()
+                .expect("expected SubtitleBcc HttpStart");
+            let (_sub_stream, _) =
+                host.deliver_http_response(&mut plugin, cur_gen, sub_http_op, 200);
+            let (sub_read_op, _) = host.tasks.pop_front().unwrap();
+            host.deliver_http_read_eof(
+                &mut plugin,
+                cur_gen,
+                sub_read_op,
+                r#"{"body":[{"from":1.0,"to":3.5,"content":"测试字幕"}]}"#.as_bytes(),
+            );
+            let (_art_begin_old, art_task) =
+                host.tasks.pop_front().expect("expected ArtifactBegin");
+            assert!(matches!(art_task, Task::ArtifactBegin { .. }));
+
+            // Seek advances `generation.seek`! Host revokes `ArtifactBegin`, keeps `dm_stream` alive.
+            seek_counter += 1;
+            cur_gen.seek = Id(seek_counter);
+            host.on_host_media_or_seek_advance();
+            plugin
+                .event(
+                    HostEvent::Window {
+                        window: Id(1),
+                        generation: cur_gen,
+                        body: Box::new(HostEvent::Tick {
+                            generation: cur_gen,
+                            position: 40.0,
+                            duration: 300.0,
+                            paused: false,
+                        }),
+                    },
+                    &mut host,
+                    NOW + cycle * 1000 + 500,
+                )
+                .unwrap();
+            assert!(
+                host.live_http_streams.contains(&dm_stream),
+                "seek must NOT drop current-media DanmakuXml stream_handle"
+            );
+            // `on_seek_changed_in_media` re-staged `ArtifactBegin`, and `Tick` also fired a `StateWrite` + `Heartbeat`!
+            let mut restaged_art_op = None;
+            while let Some((tid, t)) = host.tasks.pop_front() {
+                match t {
+                    Task::ArtifactBegin { .. } => restaged_art_op = Some(tid),
+                    Task::HttpStart { url, .. } if url.contains("/heartbeat") => {
+                        let (_hb_s, _) = host.deliver_http_response(&mut plugin, cur_gen, tid, 200);
+                        let (hb_r, _) = host.tasks.pop_front().unwrap();
+                        host.deliver_http_read_eof(&mut plugin, cur_gen, hb_r, br#"{"code":0}"#);
+                    }
+                    _ => {}
+                }
+            }
+            let art_begin_new =
+                restaged_art_op.expect("seek must re-stage interrupted subtitle ArtifactBegin");
+            let writer_id = host.fresh_id();
+            host.live_artifact_writers.insert(writer_id);
+            plugin
+                .event(
+                    HostEvent::Window {
+                        window: Id(1),
+                        generation: cur_gen,
+                        body: Box::new(HostEvent::Completed {
+                            operation_id: art_begin_new,
+                            generation: cur_gen,
+                            result: json!({
+                                "ok": { "artifact_writer": writer_id.0.to_string() }
+                            }),
+                        }),
+                    },
+                    &mut host,
+                    NOW + cycle * 1000 + 600,
+                )
+                .unwrap();
+            let (art_write_op, _) = host.tasks.pop_front().expect("expected ArtifactWrite");
+            // Host consumes `writer_id` on `finish: true` and returns `artifact_id`.
+            host.live_artifact_writers.remove(&writer_id);
+            let artifact_id = host.fresh_id();
+            let sub_cmds = plugin
+                .event(
+                    HostEvent::Window {
+                        window: Id(1),
+                        generation: cur_gen,
+                        body: Box::new(HostEvent::Completed {
+                            operation_id: art_write_op,
+                            generation: cur_gen,
+                            result: json!({
+                                "ok": {
+                                    "artifact": artifact_id.0.to_string(),
+                                    "bytes": "64",
+                                    "format": "web_vtt"
+                                }
+                            }),
+                        }),
+                    },
+                    &mut host,
+                    NOW + cycle * 1000 + 700,
+                )
+                .unwrap();
+            assert!(
+                sub_cmds
+                    .iter()
+                    .any(|c| matches!(c, HostCommand::AttachSubtitle { .. })),
+                "re-staged subtitle after seek must attach cleanly"
+            );
+        } else {
+            // Leave `pv2_op` in-flight when the next `MediaOpened` arrives to test orphan reaping!
+            late_orphans.push(pv2_op);
+        }
+
+        assert!(
+            host.live_control_http() <= 6,
+            "cycle {cycle}: live ControlHttp {} exceeded plugin cap 6 (< 8)",
+            host.live_control_http()
+        );
+    }
+
+    // `MediaClosed` immediately cancels cycle 25's in-flight `DanmakuXml` `stream_handle` + `PlayerV2`!
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: cur_gen,
+                body: Box::new(HostEvent::MediaClosed {
+                    generation: cur_gen,
+                }),
+            },
+            &mut host,
+            NOW + 90_000,
+        )
+        .unwrap();
+    late_orphans.clear();
+    while let Some((tid, t)) = host.tasks.pop_front() {
+        if let Task::HttpStart { url, .. } = t
+            && url.contains("/heartbeat")
+        {
+            let (_hb_s, _) = host.deliver_http_response(&mut plugin, cur_gen, tid, 200);
+            let (hb_r, _) = host.tasks.pop_front().unwrap();
+            host.deliver_http_read_eof(&mut plugin, cur_gen, hb_r, br#"{"code":0}"#);
+        }
+    }
+
+    // And the original `popular` `SourceBrowse` from before all 25 media switches & seeks STILL completes!
+    assert!(
+        host.pending_http_starts.contains(&browse_start_op),
+        "long-lived context-scoped Browse must survive 25 media switches & seeks"
+    );
+    let (_b_stream, _) = host.deliver_http_response(&mut plugin, cur_gen, browse_start_op, 200);
+    let (b_read, _) = host.tasks.pop_front().unwrap();
+    let browse_cmds = host.deliver_http_read_eof(
+        &mut plugin,
+        cur_gen,
+        b_read,
+        r#"{"code":0,"data":{"list":[{"bvid":"BV1xx411c7mD","title":"热门视频"}],"no_more":true}}"#
+            .as_bytes(),
+    );
+    assert!(
+        browse_cmds.iter().any(|c| matches!(
+            c,
+            HostCommand::ProvideSourcePage {
+                request_id: Id(9000),
+                ..
+            }
+        )),
+        "context-scoped Browse must deliver ProvideSourcePage after 25 media switches"
+    );
+
+    // Also verify cross-window `logout` (`account_reset`) combined with a simultaneous `media` advance
+    // in Window 1 closes Window 1's active `HttpRead` `stream_handle` without leaking!
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: cur_gen,
+                body: Box::new(HostEvent::SourceBrowse {
+                    request_id: Id(9001),
+                    source_id: "favorites".into(),
+                    folder_id: None,
+                    page: None,
+                    query: None,
+                    filters: BTreeMap::new(),
+                }),
+            },
+            &mut host,
+            NOW + 91_000,
+        )
+        .unwrap();
+    let (fav_start, _) = host.tasks.pop_front().unwrap();
+    let (fav_stream, _) = host.deliver_http_response(&mut plugin, cur_gen, fav_start, 200);
+    let (_fav_read, _) = host.tasks.pop_front().unwrap();
+    assert!(host.live_http_streams.contains(&fav_stream));
+
+    // Window 2 logs out while Window 1 advances `generation.media` in the SAME `context`.
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(2),
+                generation: Generation::default(),
+                body: Box::new(HostEvent::Action {
+                    id: "logout".into(),
+                    value: None,
+                    snapshot: None,
+                }),
+            },
+            &mut host,
+            NOW + 92_000,
+        )
+        .unwrap();
+    let _ = host.tasks.pop_front(); // logout SecretWrite
+    cur_gen.media = Id(99);
+    host.on_host_media_or_seek_advance();
+    let reset_cmds = plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: cur_gen,
+                body: Box::new(HostEvent::StateChanged {
+                    generation: cur_gen,
+                    snapshot: Default::default(),
+                }),
+            },
+            &mut host,
+            NOW + 93_000,
+        )
+        .unwrap();
+    assert!(
+        !host.live_http_streams.contains(&fav_stream),
+        "flush_account_reset after same-context media advance must close active stream_handle"
+    );
+    assert!(reset_cmds.iter().any(|c| matches!(
+        c,
+        HostCommand::SourceError {
+            request_id: Id(9001),
+            ..
+        }
+    )));
+
+    assert_eq!(
+        host.live_control_http(),
+        0,
+        "zero ControlHttp handles may remain leaked after completion"
+    );
+    assert!(
+        host.live_blobs.is_empty(),
+        "zero ReadResult blobs may remain leaked"
+    );
+    assert!(
+        host.live_artifact_writers.is_empty(),
+        "zero ArtifactWriters may remain leaked"
+    );
+    assert!(
+        host.peak_control_http <= 6,
+        "peak ControlHttp ({}) must stay strictly below Ledger cap 8",
+        host.peak_control_http
+    );
+}

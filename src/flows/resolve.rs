@@ -495,6 +495,7 @@ impl BilibiliPlugin {
                             }
                         }
                         state.parallel_resolves.remove(&request_id);
+                        state.cancel_request_http_jobs(request_id, host);
                     }
                     self.request_vod_playurl(
                         state,
@@ -509,6 +510,7 @@ impl BilibiliPlugin {
                 }
                 Err(message) => {
                     state.parallel_resolves.remove(&request_id);
+                    state.cancel_request_http_jobs(request_id, host);
                     vec![source_error(
                         request_id,
                         message,

@@ -402,15 +402,43 @@ fn generation_change_discards_scoped_state_without_closing_revoked_handles() {
     let (op, _) = host.pop();
     assert!(plugin.windows[&Id(1)].http_jobs.contains_key(&op));
 
-    let next_gen = Generation {
+    // Media/seek advances within the same context keep context-scoped `Browse` HTTP jobs alive in place.
+    let media_gen = Generation {
         media: Id(1),
-        ..Generation::default()
+        seek: Id(1),
+        context: Id(0),
     };
     plugin
         .event(
             HostEvent::Window {
                 window: Id(1),
-                generation: next_gen,
+                generation: media_gen,
+                body: Box::new(HostEvent::StateChanged {
+                    generation: media_gen,
+                    snapshot: Default::default(),
+                }),
+            },
+            &mut host,
+            1_700_000_000_000,
+        )
+        .unwrap();
+    assert!(host.closed.is_empty());
+    assert!(
+        plugin.windows[&Id(1)].http_jobs.contains_key(&op),
+        "context-scoped Browse HTTP job must survive media/seek advances"
+    );
+
+    // Context advance drops host-revoked handles without calling `host.close`.
+    let next_ctx_gen = Generation {
+        media: Id(1),
+        seek: Id(1),
+        context: Id(1),
+    };
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: next_ctx_gen,
                 body: Box::new(HostEvent::WindowOpened { snapshot: None }),
             },
             &mut host,
@@ -419,10 +447,10 @@ fn generation_change_discards_scoped_state_without_closing_revoked_handles() {
         .unwrap();
     assert!(
         host.closed.is_empty(),
-        "must not call host.close on host-revoked handles from previous generation"
+        "must not call host.close on host-revoked handles from previous context"
     );
     assert!(!plugin.windows[&Id(1)].http_jobs.contains_key(&op));
-    assert_eq!(plugin.windows[&Id(1)].generation, next_gen);
+    assert_eq!(plugin.windows[&Id(1)].generation, next_ctx_gen);
 }
 
 #[test]
@@ -1243,7 +1271,8 @@ fn history_preserves_business_cursor_favorites_uses_attr_bitmask_and_media_advan
     assert_eq!(fav.entries.len(), 1);
     assert_eq!(fav.entries[0].id, "BV1F1aaaaaaa");
 
-    // 3. Media-only generation advance re-issues in-flight browse in the new generation cleanly.
+    // 3. Media-only generation advance preserves live context-scoped browse in place (0 duplicate
+    // `HttpStart`s), whereas context generation advance re-issues the browse in the new context.
     host.closed.clear();
     plugin
         .event(
@@ -1252,18 +1281,45 @@ fn history_preserves_business_cursor_favorites_uses_attr_bitmask_and_media_advan
             1_700_000_000_000,
         )
         .unwrap();
-    let (stale_op, _) = host.pop();
-    let next_gen = Generation {
+    let (live_op, _) = host.pop();
+    let media_gen = Generation {
         media: Id(1),
-        ..Generation::default()
+        seek: Id(1),
+        context: Id(0),
     };
     plugin
         .event(
             HostEvent::Window {
                 window: Id(1),
-                generation: next_gen,
+                generation: media_gen,
                 body: Box::new(HostEvent::StateChanged {
-                    generation: next_gen,
+                    generation: media_gen,
+                    snapshot: Default::default(),
+                }),
+            },
+            &mut host,
+            1_700_000_000_000,
+        )
+        .unwrap();
+    assert!(host.closed.is_empty());
+    assert!(
+        host.tasks.is_empty(),
+        "media/seek advance must keep live context-scoped Browse op without duplicate HttpStart"
+    );
+    assert!(plugin.windows[&Id(1)].http_jobs.contains_key(&live_op));
+
+    let next_ctx_gen = Generation {
+        media: Id(1),
+        seek: Id(1),
+        context: Id(1),
+    };
+    plugin
+        .event(
+            HostEvent::Window {
+                window: Id(1),
+                generation: next_ctx_gen,
+                body: Box::new(HostEvent::StateChanged {
+                    generation: next_ctx_gen,
                     snapshot: Default::default(),
                 }),
             },
@@ -1273,7 +1329,7 @@ fn history_preserves_business_cursor_favorites_uses_attr_bitmask_and_media_advan
         .unwrap();
     assert!(host.closed.is_empty());
     let (reissued_op, reissued_task) = host.pop();
-    assert_ne!(reissued_op, stale_op);
+    assert_ne!(reissued_op, live_op);
     assert!(
         matches!(reissued_task, Task::HttpStart { url, .. } if url.contains("/x/web-interface/popular"))
     );
