@@ -289,7 +289,7 @@ impl BilibiliPlugin {
                             if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                                 self.pump_next_subtitle(state, host);
                             }
-                            return Ok(self.fail_http_flow(state, &job.flow, e));
+                            return Ok(self.fail_http_flow(state, job.flow, e));
                         }
                     }
                 }
@@ -297,13 +297,13 @@ impl BilibiliPlugin {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return Ok(self.fail_http_flow(state, &job.flow, ErrorCode::BadState));
+                    return Ok(self.fail_http_flow(state, job.flow, ErrorCode::BadState));
                 }
                 Err(e) => {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return Ok(self.fail_http_flow(state, &job.flow, e));
+                    return Ok(self.fail_http_flow(state, job.flow, e));
                 }
             }
         }
@@ -318,7 +318,7 @@ impl BilibiliPlugin {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return Ok(self.fail_http_flow(state, &job.flow, ErrorCode::QuotaExceeded));
+                    return Ok(self.fail_http_flow(state, job.flow, ErrorCode::QuotaExceeded));
                 }
                 job.body.extend_from_slice(&chunk);
                 if read.eof {
@@ -342,7 +342,7 @@ impl BilibiliPlugin {
                         if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                             self.pump_next_subtitle(state, host);
                         }
-                        Ok(self.fail_http_flow(state, &job.flow, e))
+                        Ok(self.fail_http_flow(state, job.flow, e))
                     }
                 }
             }
@@ -353,7 +353,7 @@ impl BilibiliPlugin {
                 if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                     self.pump_next_subtitle(state, host);
                 }
-                Ok(self.fail_http_flow(state, &job.flow, e))
+                Ok(self.fail_http_flow(state, job.flow, e))
             }
         }
     }
@@ -361,7 +361,7 @@ impl BilibiliPlugin {
     pub(crate) fn fail_http_flow(
         &self,
         state: &mut WindowState,
-        flow: &HttpFlow,
+        flow: HttpFlow,
         code: ErrorCode,
     ) -> Vec<HostCommand> {
         let denied_hint = "（请在设置 → 插件中确认已授予哔哩哔哩网络访问权限）";
@@ -395,15 +395,43 @@ impl BilibiliPlugin {
                 } else {
                     format!("哔哩哔哩网络请求失败 ({})", error_message(code))
                 };
-                self.browse_failed(*reply, message)
+                self.browse_failed(reply, message)
+            }
+            HttpFlow::BrowseFavCollected {
+                account_epoch,
+                reply,
+                source_id,
+                query,
+                folder_id,
+                cursor,
+                filters,
+                requires_auth,
+                mut base_page,
+                ..
+            } => {
+                if account_epoch != self.account_epoch {
+                    return self.browse_failed(reply, "账号状态已变更，请刷新目录重试".into());
+                }
+                catalog::merge_favorites_root_page(&mut base_page, query.as_deref(), None);
+                self.deliver_browse_page(
+                    state,
+                    reply,
+                    source_id,
+                    folder_id,
+                    cursor,
+                    query,
+                    filters,
+                    requires_auth,
+                    *base_page,
+                )
             }
             HttpFlow::ResolveParallelPlay { request_id, .. } => {
-                if let Some(pr) = state.parallel_resolves.get_mut(request_id) {
+                if let Some(pr) = state.parallel_resolves.get_mut(&request_id) {
                     pr.play_in_flight = false;
                     if pr.meta.is_some() {
-                        state.parallel_resolves.remove(request_id);
+                        state.parallel_resolves.remove(&request_id);
                         return vec![source_error(
-                            *request_id,
+                            request_id,
                             if code == ErrorCode::Denied {
                                 format!(
                                     "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
@@ -428,9 +456,9 @@ impl BilibiliPlugin {
             | HttpFlow::ResolveCollectionList { request_id, .. }
             | HttpFlow::ResolveVodPlay { request_id, .. }
             | HttpFlow::ResolveLivePlay { request_id, .. } => {
-                state.parallel_resolves.remove(request_id);
+                state.parallel_resolves.remove(&request_id);
                 vec![source_error(
-                    *request_id,
+                    request_id,
                     if code == ErrorCode::Denied {
                         format!(
                             "哔哩哔哩网络请求被拒绝：{}{denied_hint}",
@@ -467,6 +495,9 @@ impl BilibiliPlugin {
         host: &mut impl Host,
         now_secs: u64,
     ) -> Vec<HostCommand> {
+        if matches!(job.flow, HttpFlow::BrowseFavCollected { .. }) && job.status >= 400 {
+            return self.fail_http_flow(state, job.flow, ErrorCode::BadState);
+        }
         if !matches!(job.flow, HttpFlow::ShortRedirect { .. }) {
             let decoded = match danmaku::decode_http_body(&job.headers, &job.body, MAX_HTTP_BODY) {
                 Ok(bytes) => bytes,
@@ -474,7 +505,7 @@ impl BilibiliPlugin {
                     if matches!(job.flow, HttpFlow::SubtitleBcc { .. }) {
                         self.pump_next_subtitle(state, host);
                     }
-                    return self.fail_http_flow(state, &job.flow, ErrorCode::Unsupported);
+                    return self.fail_http_flow(state, job.flow, ErrorCode::Unsupported);
                 }
             };
             return self.finish_decoded_http(state, job.flow, job.headers, decoded, host, now_secs);
@@ -533,10 +564,61 @@ impl BilibiliPlugin {
             }
             other => {
                 let Ok(json) = serde_json::from_slice::<Value>(&body) else {
-                    return self.fail_http_flow(state, &other, ErrorCode::InvalidArgument);
+                    return self.fail_http_flow(state, other, ErrorCode::InvalidArgument);
                 };
                 self.finish_json_flow(state, other, &json, &headers, host, now_secs)
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_browse_page(
+        &self,
+        state: &mut WindowState,
+        reply: Id,
+        source_id: String,
+        folder_id: Option<String>,
+        cursor: Option<String>,
+        query: Option<String>,
+        filters: BTreeMap<String, String>,
+        requires_auth: bool,
+        mut page: iris_plugin_sdk::api::v2::source::SourcePage,
+    ) -> Vec<HostCommand> {
+        // Authentication and root pages must echo the same view identity.
+        page.folder_id = folder_id.clone();
+        let request_id = reply;
+        catalog::dedup_browse_page(
+            &mut state.browse_seen,
+            &mut state.browse_cursors,
+            &source_id,
+            folder_id.as_deref(),
+            query.as_deref(),
+            &filters,
+            cursor.as_deref(),
+            &mut page,
+        );
+        let target = catalog::PageTarget {
+            account_epoch: self.account_epoch,
+            source: source_id,
+            folder: folder_id,
+            query,
+            filters,
+        };
+        let mut cache = catalog::PageCache::new(target, request_id, requires_auth, page);
+        match cache.next() {
+            Ok(page) => {
+                state.browse_page = cache.has_more().then_some(cache);
+                vec![HostCommand::ProvideSourcePage {
+                    request_id,
+                    page: Box::new(page),
+                }]
+            }
+            Err(message) => vec![source_error(
+                request_id,
+                message,
+                SourceErrorKind::Network,
+                None,
+            )],
         }
     }
 
@@ -624,9 +706,52 @@ impl BilibiliPlugin {
                     Ok(page) => page,
                     Err(message) => return self.browse_failed(reply, message),
                 };
+                if page.authenticated
+                    && matches!(&kind, catalog::BrowseKind::FavFolders { tab: None, .. })
+                    && cursor.is_none()
+                {
+                    let collected_url = catalog::fav_collected_url(&self.session.dede_user_id, 1);
+                    if self
+                        .start_http(
+                            state,
+                            "GET",
+                            collected_url,
+                            true,
+                            Some(reply),
+                            HttpFlow::BrowseFavCollected {
+                                account_epoch,
+                                reply,
+                                source_id: source_id.clone(),
+                                retried_wbi,
+                                query: query.clone(),
+                                folder_id: folder_id.clone(),
+                                cursor: cursor.clone(),
+                                filters: filters.clone(),
+                                empty_hops,
+                                requires_auth,
+                                base_page: Box::new(page.clone()),
+                            },
+                            host,
+                        )
+                        .is_ok()
+                    {
+                        return Vec::new();
+                    }
+                    catalog::merge_favorites_root_page(&mut page, query.as_deref(), None);
+                    return self.deliver_browse_page(
+                        state,
+                        reply,
+                        source_id,
+                        folder_id,
+                        cursor,
+                        query,
+                        filters,
+                        requires_auth,
+                        page,
+                    );
+                }
                 // Authentication and root pages must echo the same view identity.
                 page.folder_id = folder_id.clone();
-                let request_id = reply;
                 catalog::dedup_browse_page(
                     &mut state.browse_seen,
                     &mut state.browse_cursors,
@@ -657,6 +782,7 @@ impl BilibiliPlugin {
                     }
                     page.next_page = None;
                 }
+                let request_id = reply;
                 let target = catalog::PageTarget {
                     account_epoch: self.account_epoch,
                     source: source_id,
@@ -680,6 +806,34 @@ impl BilibiliPlugin {
                         None,
                     )],
                 }
+            }
+            HttpFlow::BrowseFavCollected {
+                account_epoch,
+                reply,
+                source_id,
+                query,
+                folder_id,
+                cursor,
+                filters,
+                requires_auth,
+                mut base_page,
+                ..
+            } => {
+                if account_epoch != self.account_epoch {
+                    return self.browse_failed(reply, "账号状态已变更，请刷新目录重试".into());
+                }
+                catalog::merge_favorites_root_page(&mut base_page, query.as_deref(), Some(json));
+                self.deliver_browse_page(
+                    state,
+                    reply,
+                    source_id,
+                    folder_id,
+                    cursor,
+                    query,
+                    filters,
+                    requires_auth,
+                    *base_page,
+                )
             }
             flow @ (HttpFlow::ResolveView { .. }
             | HttpFlow::ResolveSeason { .. }

@@ -105,7 +105,12 @@ fn complete_catalogs_paginate_without_losing_parts_episodes_folders_or_rankings(
             BTreeMap::new(),
             json!({"episodes":episodes}),
         ),
-        ("favorites", None, BTreeMap::new(), json!({"list":folders})),
+        (
+            "favorites",
+            None,
+            BTreeMap::from([("tab".into(), "created".into())]),
+            json!({"list":folders}),
+        ),
         (
             "popular",
             None,

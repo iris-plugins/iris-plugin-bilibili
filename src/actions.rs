@@ -79,7 +79,7 @@ impl BilibiliPlugin {
                         {
                             cmds.extend(self.fail_http_flow(
                                 state,
-                                &HttpFlow::QrPoll {
+                                HttpFlow::QrPoll {
                                     account_epoch,
                                     open_modal,
                                     manual,
@@ -518,7 +518,7 @@ impl BilibiliPlugin {
                 state.qr = None;
                 Vec::new()
             }
-            Err(e) => self.fail_http_flow(state, &flow, e),
+            Err(e) => self.fail_http_flow(state, flow, e),
         }
     }
 

@@ -15,7 +15,10 @@ mod parser;
 pub use cards::{cover_resource, strip_em};
 pub use collections::{fav_collected_url, parse_fav_collected_entries};
 pub(crate) use paging::{PageCache, PageTarget};
-pub use parser::{BrowseHints, CloudHistoryHint, extract_browse_hints, parse_browse_response};
+pub use parser::{
+    BrowseHints, CloudHistoryHint, extract_browse_hints, merge_favorites_root_page,
+    parse_browse_response,
+};
 
 use crate::{
     auth::{StoredSession, WbiKeys},

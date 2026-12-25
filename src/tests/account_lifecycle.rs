@@ -204,13 +204,30 @@ fn logout_invalidates_private_catalog_continuations_in_every_window() {
         let folders: Vec<_> = (1..=61)
             .map(|id| json!({"id":id,"title":format!("private {id}")}))
             .collect();
+        assert!(
+            feed_http(
+                &mut plugin,
+                &mut host,
+                op,
+                200,
+                vec![],
+                &serde_json::to_vec(&json!({"code":0,"data":{"list":folders}})).unwrap(),
+            )
+            .is_empty(),
+            "favorites root chains collected/list before delivering merged page"
+        );
+        let (collected_op, collected_task) = host.pop();
+        assert!(matches!(
+            collected_task,
+            Task::HttpStart { url, .. } if url.contains("/x/v3/fav/folder/collected/list")
+        ));
         let commands = feed_http(
             &mut plugin,
             &mut host,
-            op,
+            collected_op,
             200,
             vec![],
-            &serde_json::to_vec(&json!({"code":0,"data":{"list":folders}})).unwrap(),
+            br#"{"code":0,"data":{"list":[]}}"#,
         );
         let cursor = commands
             .into_iter()
@@ -803,13 +820,29 @@ fn bare_sessdata_login_waits_for_nav_persists_mid_and_filters_root_favorites() {
         matches!(fav_task, Task::HttpStart { url, .. } if url.contains("up_mid=334455")),
         "queued favorites must dispatch with Nav-discovered mid"
     );
+    assert!(
+        feed_http(
+            &mut plugin,
+            &mut host,
+            fav_op,
+            200,
+            vec![],
+            br#"{"code":0,"data":{"list":[{"id":1,"title":"Anime OST Collection","media_count":12},{"id":2,"title":"Tech Talks","media_count":5}]}}"#,
+        )
+        .is_empty()
+    );
+    let (col_op, col_task) = host.pop();
+    assert!(
+        matches!(col_task, Task::HttpStart { url, .. } if url.contains("/x/v3/fav/folder/collected/list") && url.contains("up_mid=334455")),
+        "chained collected/list must also dispatch with Nav-discovered mid"
+    );
     let fav_cmds = feed_http(
         &mut plugin,
         &mut host,
-        fav_op,
+        col_op,
         200,
         vec![],
-        br#"{"code":0,"data":{"list":[{"id":1,"title":"Anime OST Collection","media_count":12},{"id":2,"title":"Tech Talks","media_count":5}]}}"#,
+        br#"{"code":0,"data":{"list":[]}}"#,
     );
     let [
         HostCommand::ProvideSourcePage {

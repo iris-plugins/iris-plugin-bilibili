@@ -2,45 +2,52 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-For Iris v0.0.43 and later, including v0.0.59, use release 0.2.5 (API `0.0.3`). If already installed from GitHub, check for updates in Settings → Plugins to keep your existing data.
+For Iris v0.0.43 and later (including v0.0.60+), use release **0.3.0** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
 
 A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.43` or later, Plugin API `0.0.3`), built on the public `iris-plugin-sdk` with zero changes to Iris core.
 
-## Overview (`v0.2.x`)
+## Overview (`v0.3.x`)
 
-- **Browse**: Select **哔哩哔哩** under `Browse → Locations` to switch across seven tabs: `Recommend / Popular / Bangumi / Live / Following / Favorites / History`, with search at the top. Use command **哔哩哔哩：输入 BV / av / ep / 直播间号播放…** (suggested shortcut `u`) to jump directly by ID. Tabs requiring sign-in display an inline login prompt when signed out.
-- **Playlist**: Multi-part (`分P`) videos and bangumi episodes appear in Iris's `Playlist` page under `Up Next`; plugin action buttons (**Danmaku On/Off**, **Reload Danmaku**) appear under the title and in the context menu.
+- **Eight Sources & Multi-Level Directories**: Select **哔哩哔哩** under `Browse → Locations` to switch across eight tabs: `Recommend / Popular / Bangumi / Cheese / Live / Following / Favorites / History`. Every folder supports **clickable multi-level breadcrumbs**, **parent navigation**, **in-folder keyword filtering**, and **one-click playable folders** (`playable_folder`). Use command **哔哩哔哩：输入 BV / av / ep / 直播间号播放…** (suggested shortcut `u`) to jump directly by ID or URL. Tabs requiring sign-in display an inline login prompt when signed out.
+- **Collections, Series, Subscribed Favorites & Creator Spaces**:
+  - Full 3-level UGC collection browsing (`Sections → Episodes → Multi-P Parts`) with flattened continuous playlists, UP video series, and inline **Watchlater (`稍后再看`)** plus **Subscribed Collections & Folders** directly on the `Favorites` root page.
+  - Search supports filtering by **Creators (`bili_user`)**, **Cheese Courses**, **Bangumi**, **Movies/TV**, and **Live Rooms**; drill into any creator space to browse uploads, collections & series, and Cheese courses.
+  - Listing cards expose inline quick actions (**Open Parent Directory**, **View Collection**, **View Parts**, **Creator Space**, **Copy Bilibili Link**), and the context-menu / command-palette action **哔哩哔哩：打开当前条目所属目录** (`open_directory`) jumps straight from the active player item back to its parent collection, bangumi season, course, or multi-part directory.
+- **Bilibili Cheese / Courses (`课堂` / PUGV)**:
+  - Dedicated `Cheese` tab covering featured courses, hot rankings, category drill-down, `seasonSeek` course search, and signed-in **Purchased Courses** & **Favorited Courses**.
+  - Supports both sectioned course outlines and `ep_catalogue` lesson-range outlines, DASH adaptive playback plus 5-minute MP4 trial previews (`is_preview`), real-time XML danmaku, `aid`-signed WBI CC/AI subtitles & timeline chapters, local watch resume, and `type=10` cloud progress heartbeats.
+- **Playlist**: Multi-part (`分P`) videos, UGC collections, series, bangumi episodes, and Cheese lessons populate Iris's `Playlist` page under `Up Next` (with automatic sliding windows for large series); plugin action buttons (**Danmaku On/Off**, **Reload Danmaku**) appear under the title and in the context menu.
 - **Settings Panel**: Focused purely on account and preferences (account status, sign-in/switch/sign-out, max quality, preferred codec, danmaku toggle & opacity, local watch history), reachable via the gear icon in the `Browse` header.
 - **Fast Startup & Resume**:
-  - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season metadata for quick part switching.
-  - Persists local watch progress automatically, merges cloud history when signed in, and reports playback heartbeat progress.
-- **Status Bar & Toolbar**: Displays part position (click to pick a part in the Playlist) and danmaku state (click to toggle); the toolbar holds only Browse. Prev/Next Part are in the command palette and can be bound to keys in Iris shortcut settings (suggested `q` / `w`).
+  - Pre-caches `bvid → cid` from listing pages, runs `/view` and `/playurl` concurrently once WBI keys are ready, keeps the best AAC stream (plus optional FLAC/Dolby) to minimize serial audio probes, and caches view/season/cheese metadata for instant episode and quality switching.
+  - Persists local watch progress automatically, merges cloud history (across UGC, Bangumi, and Cheese) when signed in, and reports playback heartbeat progress.
+- **Status Bar & Toolbar**: Displays part/episode/lesson position (click to pick an item in the Playlist) and danmaku state (click to toggle); the toolbar holds only Browse. Prev/Next Part are in the command palette and can be bound to keys in Iris shortcut settings (suggested `q` / `w`).
 - **Bilibili Mode Preset**: Available from the workspace preset menu — locks the sidebar to Bilibili, opens Recommendations, and enables auto-next playback.
 
 ## Features
 
 1. **Dual Sign-In & OS Credential Vault (`secrets`)**:
    - Supports **QR code sign-in** (auto-polling modal) and **browser Cookie (`SESSDATA` / `bili_jct`) import**, with automatic WBI key refresh and request signing. Credentials are stored encrypted in macOS Keychain / Windows Credential Manager.
-2. **Seven Media Sources & Search (`media_source`)**:
-   - `Recommend`, `Popular` (including rankings), `Bangumi` (following & index), `Live`, `Following` (feed), `Favorites` (folder browsing & in-folder search), and `History` (cloud watch history).
-3. **Direct URL Resolution & Quality/Codec Selection (`url_resolver`)**:
-   - Opens `bilibili.com/video/BV...`, `bangumi/play/ep...`, `live.bilibili.com/...`, `b23.tv/...` short links, or raw `BV / av / ep / room` IDs directly.
-   - Supports **DASH adaptive audio/video** (Dolby Vision / 8K / 4K / 1080P60, HEVC / AV1 / AVC preference, HTTPS CDN priority) and live FLV and HLS streams. Live playback prefers HTTPS and uses continuous FLV on comparable CDNs to reduce buffering from short segments. You can select HLS fMP4 or TS manually when the room offers them.
+2. **Eight Media Sources, Multi-Level Directories & Collections (`media_source`)**:
+   - `Recommend`, `Popular` (including rankings & must-watch), `Bangumi` (following, index, main/PV sections & related seasons), `Cheese` (featured, hot rankings, categories, purchased & favorited courses), `Live`, `Following` (video, bangumi & collection feed), `Favorites` (inline Watchlater, created folders, subscribed collections & subscribed folders), and `History` (cloud watch history across UGC, Bangumi & Cheese).
+3. **Comprehensive URL Resolution & Quality/Codec Selection (`url_resolver`)**:
+   - Opens `bilibili.com/video/BV...`, `bangumi/play/ep...|ss...`, `cheese/play/ss...|ep...`, `medialist/play/...` (Watchlater, favorites, collections, series), `bilibili.com/list/...`, `space.bilibili.com/...` (creator spaces, collections/series, courses), `live.bilibili.com/...`, `b23.tv/...` short links, or raw `BV / av / ep / ss / room` IDs directly.
+   - Supports **DASH adaptive audio/video** (Dolby Vision / 8K / 4K / 1080P60, HEVC / AV1 / AVC preference, HTTPS CDN priority), Cheese MP4 trial previews, and live FLV and HLS streams. Live playback prefers HTTPS and continuous FLV on comparable CDNs, with manual switching to HLS fMP4 or TS when offered.
 4. **Danmaku, Subtitles & Chapters (`media_enhance` + `ui_overlay`)**:
-   - Fetches and decompresses real-time XML danmaku overlays, converts CC/AI subtitles to WebVTT, and attaches chapter markers to the timeline.
+   - Fetches and decompresses real-time XML danmaku overlays, converts CC/AI subtitles to WebVTT, and attaches chapter markers to the timeline for both regular videos and Cheese courses.
 
 ## Permissions
 
 | Permission | Purpose |
 | --- | --- |
 | `read_state` | Observe active playback state and position for resume, heartbeat reporting, and danmaku sync. |
-| `media_source` | Provide the seven Bilibili tabs, search, folder expansion, and DASH/FLV/HLS resolution. |
-| `url_resolver` | Handle `bilibili.com` and `b23.tv` URLs opened directly in Iris. |
+| `media_source` | Provide the eight Bilibili tabs, search, hierarchical directories, collections, Cheese courses, and DASH/FLV/HLS resolution. |
+| `url_resolver` | Handle `bilibili.com` (video, bangumi, cheese, medialist, list, space, live) and `b23.tv` URLs opened directly in Iris. |
 | `media_enhance` | Attach CC/AI WebVTT subtitles and chapter markers. |
 | `secrets` | Store Bilibili cookies/session credentials securely in the OS vault. |
 | `notifications` | Display sign-in, sync, and playback feedback. |
 | `ui_sidebar` | Render the Account & Settings panel. |
-| `ui_status` | Show part progress and clickable danmaku status badge. |
+| `ui_status` | Show part/episode/lesson progress and clickable danmaku status badge. |
 | `ui_toolbar` | Provide the Browse button. |
 | `ui_overlay` | Render scrolling timed danmaku over the video viewport. |
 | `ui_modal` | Show QR sign-in, Cookie import, direct ID open, and Settings dialogs. |

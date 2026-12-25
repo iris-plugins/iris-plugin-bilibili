@@ -54,6 +54,18 @@ impl WindowState {
                     filters,
                     empty_hops,
                     ..
+                }
+                | HttpFlow::BrowseFavCollected {
+                    account_epoch: job_epoch,
+                    reply,
+                    source_id,
+                    retried_wbi,
+                    query,
+                    folder_id,
+                    cursor,
+                    filters,
+                    empty_hops,
+                    ..
                 } = job.flow
                     && job_epoch == account_epoch
                 {

@@ -25,7 +25,7 @@ use iris_plugin_sdk::{
         v2::{
             ErrorCode, Generation, HostCommand, HostEvent, Id,
             enhance::OverlayWindow,
-            source::PlaylistEntry,
+            source::{PlaylistEntry, SourcePage},
             task::{CredentialBucket, Task},
             task_result::StoreRead,
         },
@@ -131,6 +131,19 @@ pub(crate) enum HttpFlow {
         cursor: Option<String>,
         filters: BTreeMap<String, String>,
         empty_hops: u8,
+    },
+    BrowseFavCollected {
+        account_epoch: u64,
+        reply: Id,
+        source_id: String,
+        retried_wbi: bool,
+        query: Option<String>,
+        folder_id: Option<String>,
+        cursor: Option<String>,
+        filters: BTreeMap<String, String>,
+        empty_hops: u8,
+        requires_auth: bool,
+        base_page: Box<SourcePage>,
     },
     ShortRedirect {
         request_id: Id,

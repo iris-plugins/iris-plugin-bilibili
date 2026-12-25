@@ -1022,20 +1022,35 @@ fn extract_ep_from_uri(uri: &str) -> Option<u64> {
 }
 
 fn clean_host_text(raw: &str, max_bytes: usize) -> String {
-    let stripped: String = raw
-        .chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200E}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-        })
-        .collect();
-    sanitize_text(&stripped, max_bytes)
+    sanitize_text(raw, max_bytes)
+}
+
+/// Merges the default `favorites` root (`tab == None`) inline items into `page`:
+/// 1. Prepends `稍后再看` (`watchlater_quick_entry(None)`) when it matches `query`.
+/// 2. Appends subscribed UGC collections (`合集`) and collected folders (`订阅夹`) from
+///    page 1 of `/x/v3/fav/folder/collected/list?ps=20&platform=web` when `collected_json`
+///    succeeded (`code == 0`), filtered by `query` and deduplicated by `entry.id`.
+/// 3. Re-runs `finalize_source_page` so every merged entry conforms to host validation invariants.
+pub fn merge_favorites_root_page(
+    page: &mut SourcePage,
+    query: Option<&str>,
+    collected_json: Option<&Value>,
+) {
+    let mut seen: BTreeSet<String> = page.entries.iter().map(|e| e.id.clone()).collect();
+    let wl = collections::watchlater_quick_entry(None);
+    if matches_subfolder_query(&wl, query) && seen.insert(wl.id.clone()) {
+        page.entries.insert(0, wl);
+    }
+    if let Some(json) = collected_json
+        && json.get("code").and_then(Value::as_i64) == Some(0)
+    {
+        for entry in collections::parse_fav_collected_entries(json, None) {
+            if matches_subfolder_query(&entry, query) && seen.insert(entry.id.clone()) {
+                page.entries.push(entry);
+            }
+        }
+    }
+    let _ = finalize_source_page(page);
 }
 
 fn finalize_source_page(page: &mut SourcePage) -> Result<(), String> {

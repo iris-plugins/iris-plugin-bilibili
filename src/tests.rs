@@ -7,6 +7,7 @@ mod account_lifecycle;
 mod cheese;
 mod collections_playback;
 mod directories;
+mod integration_e2e;
 mod regressions;
 mod ui_redesign;
 
