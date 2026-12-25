@@ -422,6 +422,10 @@ impl BilibiliPlugin {
             HttpFlow::ShortRedirect { request_id, .. }
             | HttpFlow::ResolveView { request_id, .. }
             | HttpFlow::ResolveSeason { request_id, .. }
+            | HttpFlow::ResolveCheeseSeason { request_id, .. }
+            | HttpFlow::ResolveCheesePlay { request_id, .. }
+            | HttpFlow::ResolveSeasonArchives { request_id, .. }
+            | HttpFlow::ResolveCollectionList { request_id, .. }
             | HttpFlow::ResolveVodPlay { request_id, .. }
             | HttpFlow::ResolveLivePlay { request_id, .. } => {
                 state.parallel_resolves.remove(request_id);
@@ -438,6 +442,12 @@ impl BilibiliPlugin {
                     SourceErrorKind::Network,
                     None,
                 )]
+            }
+            HttpFlow::InspectDirectory { .. } => {
+                vec![ui::toast(format!(
+                    "查询条目所属目录失败：{}",
+                    error_message(code)
+                ))]
             }
             HttpFlow::QrGenerate { .. } | HttpFlow::QrPoll { manual: true, .. } => {
                 vec![ui::toast(if code == ErrorCode::Denied {
@@ -673,6 +683,11 @@ impl BilibiliPlugin {
             }
             flow @ (HttpFlow::ResolveView { .. }
             | HttpFlow::ResolveSeason { .. }
+            | HttpFlow::ResolveCheeseSeason { .. }
+            | HttpFlow::ResolveCheesePlay { .. }
+            | HttpFlow::ResolveSeasonArchives { .. }
+            | HttpFlow::ResolveCollectionList { .. }
+            | HttpFlow::InspectDirectory { .. }
             | HttpFlow::ResolveVodPlay { .. }
             | HttpFlow::ResolveParallelPlay { .. }
             | HttpFlow::ResolveLivePlay { .. }) => {

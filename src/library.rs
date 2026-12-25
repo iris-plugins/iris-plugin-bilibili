@@ -1,10 +1,16 @@
-//! Now-playing state shown in the dock and toolbar, plus the part / episode actions.
+//! Now-playing state shown in the dock and toolbar, plus part / episode / course navigation
+//! and directory jump helpers.
 //!
 //! Browsing lives in the host: every catalog source is a tab under the plugin in Iris's browse
 //! page, and parts / episodes come back in the resolved playlist so the host lists them. The
 //! plugin's sidebar panel only carries account and settings (see [`crate::ui::build_sidebar`]).
 
-use crate::{BilibiliPlugin, WindowState, playback::VideoMeta, ui};
+use crate::{
+    BilibiliPlugin, WindowState,
+    playback::VideoMeta,
+    route::{FolderNode, FolderRoute},
+    ui,
+};
 use iris_plugin_sdk::api::{
     SidebarTab,
     v2::{HostCommand, source::PlaylistEntry},
@@ -18,25 +24,32 @@ const MAX_PENDING_NOW_PLAYING: usize = 4;
 /// What the sidebar card, dock badges and toolbar know about the media playing in this window.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NowPlaying {
-    /// The part / episode title, or the live room title.
+    /// The part / episode / lesson title, or the live room title.
     pub title: String,
     pub series_title: String,
     pub owner: String,
     pub cover: String,
-    /// 1-based position among all parts / episodes, and their total.
+    /// 1-based position among all parts / episodes / lessons, and their total.
     pub part_index: usize,
     pub part_count: usize,
+    /// Complete un-truncated list of parts / episodes / lessons across the entire collection or course.
     pub playlist: Vec<PlaylistEntry>,
     /// Index of the playing entry in `playlist`.
     pub current: Option<usize>,
     pub cid: Option<u64>,
     pub aid: u64,
-    /// Stable deduplication key (`BV…`, `ep:…`, or `av…`).
+    pub ep_id: Option<u64>,
+    pub season_id: Option<u64>,
+    pub up_mid: Option<u64>,
+    pub directory_folder_id: Option<String>,
+    pub source_id: String,
+    /// Stable deduplication key (`BV…`, `ep:…`, `cheese:ep:…`, or `av…`).
     pub key: String,
-    /// Playable entry ID (`ugc:BV…:cid`, `BV…`, `ep:…`).
+    /// Playable entry ID (`ugc:BV…:cid`, `BV…`, `ep:…`, `cheese:ep:…`).
     pub entry_id: String,
     pub is_live: bool,
     pub is_pgc: bool,
+    pub is_cheese: bool,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub paused: bool,
@@ -48,14 +61,30 @@ pub(crate) struct NowPlaying {
 impl NowPlaying {
     pub(crate) fn from_meta(meta: &VideoMeta) -> Self {
         let ugc_key = format!("ugc:{}:{}", meta.bvid, meta.cid);
-        let ep_key = meta.ep_id.map(|ep| format!("ep:{ep}"));
-        let current = meta.playlist.iter().position(|p| {
-            p.entry_id == ugc_key
-                || (!meta.bvid.is_empty() && p.entry_id == meta.bvid)
-                || ep_key.as_deref() == Some(p.entry_id.as_str())
+        let ep_key = meta.ep_id.map(|ep| {
+            if meta.is_cheese {
+                format!("cheese:ep:{ep}")
+            } else {
+                format!("ep:{ep}")
+            }
         });
+        let current = meta
+            .playlist
+            .iter()
+            .position(|p| !meta.entry_id.is_empty() && p.entry_id == meta.entry_id)
+            .or_else(|| {
+                meta.playlist.iter().position(|p| {
+                    p.entry_id == ugc_key
+                        || (!meta.bvid.is_empty() && p.entry_id == meta.bvid)
+                        || ep_key.as_deref() == Some(p.entry_id.as_str())
+                })
+            });
         let key = if let Some(ep) = meta.ep_id {
-            format!("ep:{ep}")
+            if meta.is_cheese {
+                format!("cheese:ep:{ep}")
+            } else {
+                format!("ep:{ep}")
+            }
         } else if !meta.bvid.is_empty() {
             meta.bvid.clone()
         } else if meta.aid > 0 {
@@ -63,21 +92,31 @@ impl NowPlaying {
         } else {
             meta.entry_id.clone()
         };
+        let total = meta.part_count.max(meta.playlist.len()).max(1);
+        let idx_1based = current
+            .map(|i| i + 1)
+            .unwrap_or_else(|| meta.part_index.max(1));
         Self {
             title: meta.title.clone(),
             series_title: meta.series_title.clone(),
             owner: meta.owner.clone(),
             cover: meta.cover.clone(),
-            part_index: meta.part_index.max(1),
-            part_count: meta.part_count.max(1),
+            part_index: idx_1based,
+            part_count: total,
             playlist: meta.playlist.clone(),
             current,
             cid: Some(meta.cid),
             aid: meta.aid,
+            ep_id: meta.ep_id,
+            season_id: meta.season_id,
+            up_mid: meta.up_mid,
+            directory_folder_id: meta.directory_folder_id.clone(),
+            source_id: meta.source_id.clone(),
             key,
             entry_id: meta.entry_id.clone(),
             is_live: false,
-            is_pgc: meta.ep_id.is_some(),
+            is_pgc: meta.ep_id.is_some() && !meta.is_cheese,
+            is_cheese: meta.is_cheese,
             position_secs: 0.0,
             duration_secs: 0.0,
             paused: false,
@@ -97,11 +136,59 @@ impl NowPlaying {
         }
     }
 
-    /// The playlist entry `delta` steps away from the playing one.
+    /// The playlist entry `delta` steps away from the playing one across the full un-truncated list.
     pub(crate) fn neighbor(&self, delta: isize) -> Option<&PlaylistEntry> {
         let current = self.current?;
         let target = current.checked_add_signed(delta)?;
         self.playlist.get(target)
+    }
+
+    /// Resolves `(source_id, folder_id)` for the currently playing item's parent collection / directory.
+    pub(crate) fn target_directory(&self) -> Option<(String, String)> {
+        if self.is_live {
+            return None;
+        }
+        let folder_id = self.directory_folder_id.clone().or_else(|| {
+            if self.is_cheese {
+                self.season_id.map(|sid| format!("cheese:ss:{sid}"))
+            } else if self.is_pgc {
+                self.season_id.map(|sid| format!("ss:{sid}"))
+            } else if self.entry_id.starts_with("ugc:") && !self.key.is_empty() {
+                Some(format!("ugc:{}", self.key))
+            } else {
+                self.up_mid.filter(|&m| m > 0).map(|m| format!("space:{m}"))
+            }
+        })?;
+        let source_id = preferred_source_for_folder(&folder_id, &self.source_id);
+        Some((source_id, folder_id))
+    }
+}
+
+pub(crate) fn preferred_source_for_folder(folder_id: &str, current_source: &str) -> String {
+    if let Some(route) = FolderRoute::decode(folder_id) {
+        match route.leaf() {
+            FolderNode::CheeseSeason { .. }
+            | FolderNode::CheeseSection { .. }
+            | FolderNode::CheesePaid
+            | FolderNode::CheeseFav
+            | FolderNode::CheeseCategory { .. }
+            | FolderNode::CheeseHot { .. } => return "cheese".into(),
+            FolderNode::PgcSeason { .. } | FolderNode::PgcSection { .. } => {
+                return "bangumi".into();
+            }
+            FolderNode::FavFolder { .. } | FolderNode::Watchlater => {
+                return "favorites".into();
+            }
+            _ => {}
+        }
+    }
+    if matches!(
+        current_source,
+        "recommend" | "popular" | "bangumi" | "cheese" | "dynamic" | "favorites" | "history"
+    ) {
+        current_source.to_owned()
+    } else {
+        "recommend".into()
     }
 }
 
@@ -151,6 +238,20 @@ impl BilibiliPlugin {
             HostCommand::OpenSourceFolder {
                 source_id: "recommend".into(),
                 folder_id: None,
+            },
+        ]
+    }
+
+    /// Opens a specific folder in the sidebar Browse page.
+    pub(crate) fn open_folder_commands(
+        source_id: String,
+        folder_id: Option<String>,
+    ) -> Vec<HostCommand> {
+        vec![
+            Self::focus_sidebar(),
+            HostCommand::OpenSourceFolder {
+                source_id,
+                folder_id,
             },
         ]
     }

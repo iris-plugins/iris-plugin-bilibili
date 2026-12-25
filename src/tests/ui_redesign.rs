@@ -508,6 +508,7 @@ fn login_opens_the_qr_modal_and_settings_follow_changes() {
         })
         .unwrap();
     check_modal(modal);
+    check_modal(&crate::ui::build_target_modal());
     let cmds = act_value(&mut plugin, &mut host, "set_preferred_codec", Some("av1"));
     assert!(cmds.iter().any(|c| matches!(
         c,
