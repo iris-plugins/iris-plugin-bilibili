@@ -726,7 +726,7 @@ fn finalize_page_entries(entries: &mut Vec<SourceEntry>) -> Result<(), String> {
     let mut out = Vec::new();
     let mut total = 0usize;
     for mut entry in entries.drain(..) {
-        if entry.id.is_empty() || entry.id.len() > 256 || !seen.insert(entry.id.clone()) {
+        if entry.id.is_empty() || entry.id.len() > 4096 || !seen.insert(entry.id.clone()) {
             continue;
         }
         entry.name = sanitize_text(&entry.name, 240);
@@ -738,6 +738,15 @@ fn finalize_page_entries(entries: &mut Vec<SourceEntry>) -> Result<(), String> {
             .take()
             .map(|s| sanitize_text(&s, 240))
             .filter(|s| !s.is_empty());
+        entry.badge = entry
+            .badge
+            .take()
+            .and_then(|b| crate::route::sanitize_badge(&b));
+        entry.description = entry
+            .description
+            .take()
+            .map(|d| sanitize_text(&d, 512))
+            .filter(|d| !d.is_empty());
         let len = serde_json::to_vec(&entry).map(|v| v.len()).unwrap_or(1024);
         if total + len + 1 > 8 * 1024 * 1024 || out.len() >= 10_000 {
             return Err("目录大小超过缓存限制，请缩小查询范围".into());

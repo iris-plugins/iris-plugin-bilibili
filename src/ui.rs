@@ -414,14 +414,14 @@ fn qn_options(current: u32) -> Vec<SelectOption> {
 }
 
 pub(crate) fn build_target_modal() -> PluginModal {
-    ModalBuilder::new("bili.open_target", "打开哔哩哔哩视频 / 番剧 / 直播")
-        .subtitle("支持 BV 号、av 号、ep / ss 号、live:房间号，以及 bilibili.com / b23.tv 链接")
+    ModalBuilder::new("bili.open_target", "打开哔哩哔哩视频 / 番剧 / 课堂 / 合集 / 直播")
+        .subtitle("支持 BV / av / ep / ss、cheese:ss / ep、合集 / 系列 / 收藏夹 / 稍后再看 / UP主空间与 bilibili.com 链接")
         .width(LOGIN_MODAL_WIDTH)
         .widget(Widget::Input {
             id: "target".into(),
             label: None,
             value: String::new(),
-            placeholder: "BV1xx411c7mD / ep123456 / live:6 / https://b23.tv/…".into(),
+            placeholder: "BV1xx411c7mD / cheese:ss367705865 / watchlater / https://…".into(),
             secret: false,
             action_id: None,
             visible_when: None,
@@ -453,7 +453,7 @@ pub fn sync_sources(authenticated: bool) -> HostCommand {
             src(
                 "recommend",
                 "哔哩哔哩 · 推荐",
-                "个性化推荐与全网视频/番剧/直播搜索",
+                "个性化推荐与全网视频/番剧/课堂/直播/UP主搜索",
                 true,
                 false,
             ),
@@ -467,7 +467,14 @@ pub fn sync_sources(authenticated: bool) -> HostCommand {
             src(
                 "bangumi",
                 "哔哩哔哩 · 番剧",
-                "追番追剧与番剧国创索引",
+                "追番追剧、番剧国创索引与多季花絮目录",
+                true,
+                false,
+            ),
+            src(
+                "cheese",
+                "哔哩哔哩 · 课堂",
+                "精品课程、分类榜单、已购/收藏课程与课堂搜索",
                 true,
                 false,
             ),
@@ -481,21 +488,21 @@ pub fn sync_sources(authenticated: bool) -> HostCommand {
             src(
                 "dynamic",
                 "哔哩哔哩 · 关注",
-                "已关注 UP 主最新视频动态",
+                "已关注 UP 主最新视频与合集动态",
                 false,
                 true,
             ),
             src(
                 "favorites",
                 "哔哩哔哩 · 收藏",
-                "云端收藏夹列表与夹内检索",
+                "云端收藏夹、订阅合集、稍后再看与夹内检索",
                 true,
                 true,
             ),
             src(
                 "history",
                 "哔哩哔哩 · 历史",
-                "云端观看历史游标浏览",
+                "云端观看历史游标浏览（含视频、番剧与课堂）",
                 false,
                 true,
             ),
@@ -514,6 +521,7 @@ pub fn refresh_all_sources() -> Vec<HostCommand> {
         "recommend",
         "popular",
         "bangumi",
+        "cheese",
         "live",
         "dynamic",
         "favorites",

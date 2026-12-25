@@ -2,7 +2,7 @@
 //! split-track DASH `.m4s` (`DirectHttp` video + `Attachment` audio), `upos` CDN
 //! preference over MCDN/PCDN, `StreamVariant` quality/codec selection, and playlists.
 
-mod dash;
+pub(crate) mod dash;
 
 use crate::auth::{Preferences, StoredSession, sanitize_text};
 use dash::{build_dash_media, cdn_priority, collect_sorted_urls, trim_playlist, url_port_allowed};
@@ -15,11 +15,16 @@ use iris_plugin_sdk::api::{
 };
 use serde_json::Value;
 
+#[derive(Clone, Debug, Default)]
 pub struct VideoMeta {
     pub bvid: String,
     pub aid: u64,
     pub cid: u64,
     pub ep_id: Option<u64>,
+    pub season_id: Option<u64>,
+    pub is_cheese: bool,
+    pub up_mid: Option<u64>,
+    pub directory_folder_id: Option<String>,
     pub title: String,
     pub source_id: String,
     pub entry_id: String,
@@ -203,6 +208,7 @@ pub fn parse_ugc_view(
         cover,
         part_index,
         part_count,
+        ..VideoMeta::default()
     })
 }
 
@@ -316,6 +322,7 @@ pub fn parse_pgc_season(
             .to_owned(),
         part_index: chosen_idx + 1,
         part_count: eps.len(),
+        ..VideoMeta::default()
     })
 }
 

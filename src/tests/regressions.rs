@@ -25,6 +25,7 @@ fn capped_dash_variants_include_the_preferred_or_explicit_selection() {
         source_id: "recommend".into(),
         entry_id: "ugc:BV1xx411c7mD:1".into(),
         playlist: vec![],
+        ..playback::VideoMeta::default()
     };
     for (preferred_qn, requested, expected) in [
         (64, None, "v.64.hevc"),
@@ -541,6 +542,7 @@ fn dash_preserves_hires_and_dolby_audio_even_with_three_aac_tracks() {
         source_id: "recommend".into(),
         entry_id: "ugc:BV1audio:1".into(),
         playlist: vec![],
+        ..playback::VideoMeta::default()
     };
     let json = json!({
         "code": 0,

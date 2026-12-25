@@ -16,7 +16,7 @@ const ALLOWED_PORTS: &[u16] = &[
     80, 443, 4480, 4482, 4483, 8000, 8080, 8082, 8090, 8443, 9000, 9102,
 ];
 
-pub(super) fn build_dash_media(
+pub(crate) fn build_dash_media(
     dash: &Value,
     meta: &VideoMeta,
     requested_variant: Option<&str>,
@@ -208,7 +208,7 @@ pub(super) fn build_dash_media(
     })
 }
 
-pub(super) fn collect_sorted_urls(node: &Value) -> Vec<String> {
+pub(crate) fn collect_sorted_urls(node: &Value) -> Vec<String> {
     let mut urls = Vec::new();
     for key in ["baseUrl", "base_url", "url"] {
         if let Some(u) = node
@@ -264,12 +264,12 @@ fn url_port(url: &str) -> u16 {
     }
 }
 
-pub(super) fn url_port_allowed(url: &str) -> bool {
+pub(crate) fn url_port_allowed(url: &str) -> bool {
     ALLOWED_PORTS.contains(&url_port(url))
 }
 
 /// Prefer stable HTTPS `upos-*` & `akamaized` CDN mirrors on standard port 443 over MCDN/PCDN nodes.
-pub(super) fn cdn_priority(url: &str) -> u8 {
+pub(crate) fn cdn_priority(url: &str) -> u8 {
     let low = url.to_ascii_lowercase();
     let port = url_port(&low);
     if !ALLOWED_PORTS.contains(&port) {
@@ -307,7 +307,7 @@ fn codec_rank(tag: &str, preferred: &str) -> u8 {
     }
 }
 
-pub(super) fn trim_playlist(items: &[PlaylistEntry]) -> Vec<PlaylistEntry> {
+pub(crate) fn trim_playlist(items: &[PlaylistEntry]) -> Vec<PlaylistEntry> {
     let mut out = Vec::new();
     let mut bytes = 0usize;
     for item in items.iter().take(48) {

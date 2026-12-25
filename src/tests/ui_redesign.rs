@@ -556,6 +556,7 @@ fn manifest_declares_the_redesigned_entry_points() {
         "settings",
         "login",
         "toggle_danmaku",
+        "open_directory",
     ] {
         assert!(
             manifest.commands.iter().any(|c| c.id == id),
@@ -575,6 +576,7 @@ fn sources_are_named_as_sidebar_tabs_in_design_order() {
         ("recommend", "推荐"),
         ("popular", "热门"),
         ("bangumi", "番剧"),
+        ("cheese", "课堂"),
         ("live", "直播"),
         ("dynamic", "关注"),
         ("favorites", "收藏"),
@@ -607,7 +609,14 @@ fn sources_are_named_as_sidebar_tabs_in_design_order() {
         .filter(|c| c.context_menu)
         .map(|c| c.title.as_str())
         .collect();
-    assert_eq!(row, ["哔哩哔哩：弹幕 开/关", "哔哩哔哩：刷新弹幕"]);
+    assert_eq!(
+        row,
+        [
+            "哔哩哔哩：弹幕 开/关",
+            "哔哩哔哩：刷新弹幕",
+            "哔哩哔哩：打开当前合集 / 目录",
+        ]
+    );
     assert!(
         row.iter()
             .all(|t| t.starts_with(&format!("{}：", manifest.name)))

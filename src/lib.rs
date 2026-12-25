@@ -5,12 +5,14 @@ mod account_lifecycle;
 mod actions;
 pub mod auth;
 pub mod catalog;
+pub mod cheese;
 pub mod danmaku;
 mod enhance;
 mod flows;
 mod library;
 pub mod playback;
 pub mod qr;
+pub mod route;
 pub mod ui;
 pub mod wbi;
 
@@ -944,7 +946,16 @@ impl BilibiliPlugin {
             )];
         };
         let requested_entry_id = raw_target.to_owned();
+        let target = match target {
+            BiliTarget::UgcPart { bvid, cid } => BiliTarget::Bvid {
+                bvid,
+                cid: Some(cid),
+                page: 1,
+            },
+            other => other,
+        };
         match target {
+            BiliTarget::UgcPart { .. } => unreachable!(),
             BiliTarget::Bvid { bvid, cid, page } => {
                 if let Some(cached) = self.lookup_view_json(&bvid)
                     && let Ok(meta) = playback::parse_ugc_view(&cached, cid, page, source_id)
@@ -1198,6 +1209,18 @@ impl BilibiliPlugin {
                     Vec::new()
                 }
             }
+            BiliTarget::CheeseSeason(_)
+            | BiliTarget::CheeseEpisode(_)
+            | BiliTarget::UgcSeason { .. }
+            | BiliTarget::Series { .. }
+            | BiliTarget::FavFolder { .. }
+            | BiliTarget::Watchlater
+            | BiliTarget::Space { .. } => vec![source_error(
+                request_id,
+                "该课堂或合集列表播放解析正在接入",
+                SourceErrorKind::NotFound,
+                None,
+            )],
         }
     }
 }

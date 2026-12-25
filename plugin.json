@@ -1,9 +1,9 @@
 {
   "id": "community.bilibili",
   "name": "哔哩哔哩",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "author": "Iris Community",
-  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：推荐 / 热门 / 番剧 / 直播 / 关注 / 收藏 / 历史七个来源、侧栏面板放账号与设置、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
+  "description": "面向 Iris 的哔哩哔哩 Wasm 插件：推荐 / 热门 / 番剧 / 课堂 / 直播 / 关注 / 收藏 / 历史八个来源、多级目录面包屑与合集/系列/稍后再看浏览、B站课堂课程大纲与试看/已购播放、侧栏面板放账号与设置、并发启播加速与断点续播、扫码与 Cookie 登录、WBI 签名、DASH 分轨选流、CC/AI 字幕、章节与实时弹幕。",
   "protocol": 2,
   "abi": 2,
   "api_version": "0.0.3",
@@ -43,7 +43,7 @@
     {
       "id": "recommend",
       "name": "哔哩哔哩 · 推荐",
-      "subtitle": "个性化推荐与全网视频/番剧/直播搜索",
+      "subtitle": "个性化推荐与全网视频/番剧/课堂/直播/UP主搜索",
       "supports_search": true
     },
     {
@@ -55,7 +55,13 @@
     {
       "id": "bangumi",
       "name": "哔哩哔哩 · 番剧",
-      "subtitle": "追番追剧与番剧国创索引",
+      "subtitle": "追番追剧、番剧国创索引与多季花絮目录",
+      "supports_search": true
+    },
+    {
+      "id": "cheese",
+      "name": "哔哩哔哩 · 课堂",
+      "subtitle": "精品课程、分类榜单、已购/收藏课程与课堂搜索",
       "supports_search": true
     },
     {
@@ -67,14 +73,14 @@
     {
       "id": "dynamic",
       "name": "哔哩哔哩 · 关注",
-      "subtitle": "已关注 UP 主最新视频动态",
+      "subtitle": "已关注 UP 主最新视频与合集动态",
       "requires_auth": true,
       "auth_command_id": "login"
     },
     {
       "id": "favorites",
       "name": "哔哩哔哩 · 收藏",
-      "subtitle": "云端收藏夹列表与夹内检索",
+      "subtitle": "云端收藏夹、订阅合集、稍后再看与夹内检索",
       "supports_search": true,
       "requires_auth": true,
       "auth_command_id": "login"
@@ -82,7 +88,7 @@
     {
       "id": "history",
       "name": "哔哩哔哩 · 历史",
-      "subtitle": "云端观看历史游标浏览",
+      "subtitle": "云端观看历史游标浏览（含视频、番剧与课堂）",
       "requires_auth": true,
       "auth_command_id": "login"
     }
@@ -91,19 +97,19 @@
     {
       "id": "library",
       "title": "哔哩哔哩：浏览推荐",
-      "subtitle": "在侧栏浏览页打开哔哩哔哩：推荐、热门、番剧、直播、关注、收藏、历史在一排标签里",
+      "subtitle": "在侧栏浏览页打开哔哩哔哩：推荐、热门、番剧、课堂、直播、关注、收藏、历史在一排标签里",
       "shortcut_hint": "o"
     },
     {
       "id": "prev_part",
       "title": "哔哩哔哩：上一P / 上一集",
-      "subtitle": "播放当前视频的上一个分P、剧集或合集条目",
+      "subtitle": "播放当前视频的上一个分P、剧集、课时或合集条目",
       "shortcut_hint": "q"
     },
     {
       "id": "next_part",
       "title": "哔哩哔哩：下一P / 下一集",
-      "subtitle": "播放当前视频的下一个分P、剧集或合集条目",
+      "subtitle": "播放当前视频的下一个分P、剧集、课时或合集条目",
       "shortcut_hint": "w"
     },
     {
@@ -121,7 +127,8 @@
     },
     {
       "id": "open_target",
-      "title": "哔哩哔哩：输入 BV / av / ep / 直播间号播放…",
+      "title": "哔哩哔哩：输入 BV / ep / 课堂 / 合集 / 链接打开…",
+      "subtitle": "支持视频、番剧、B站课堂、合集/系列、收藏夹、稍后再看、UP主空间与直播间",
       "shortcut_hint": "u"
     },
     {
@@ -137,6 +144,12 @@
       "context_menu": true
     },
     {
+      "id": "open_directory",
+      "title": "哔哩哔哩：打开当前合集 / 目录",
+      "subtitle": "在侧栏浏览当前视频所属的合集、分P、番剧、课堂或 UP 主目录",
+      "context_menu": true
+    },
+    {
       "id": "logout",
       "title": "哔哩哔哩：退出当前账号"
     }
@@ -147,6 +160,15 @@
     "https://m.bilibili.com/video/*",
     "https://www.bilibili.com/bangumi/play/*",
     "https://bilibili.com/bangumi/play/*",
+    "https://m.bilibili.com/bangumi/play/*",
+    "https://www.bilibili.com/cheese/*",
+    "https://bilibili.com/cheese/*",
+    "https://m.bilibili.com/cheese/*",
+    "https://www.bilibili.com/list/*",
+    "https://bilibili.com/list/*",
+    "https://www.bilibili.com/medialist/*",
+    "https://bilibili.com/medialist/*",
+    "https://space.bilibili.com/*",
     "https://live.bilibili.com/*",
     "https://b23.tv/*"
   ],

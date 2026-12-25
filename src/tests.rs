@@ -4,6 +4,9 @@ use serde_json::json;
 use std::collections::VecDeque;
 
 mod account_lifecycle;
+mod cheese;
+mod collections_playback;
+mod directories;
 mod regressions;
 mod ui_redesign;
 
@@ -568,6 +571,7 @@ fn browse_deduplication_text_sanitization_and_allowed_port_ranking() {
         source_id: "popular".into(),
         entry_id: "BV1TEST".into(),
         playlist: Vec::new(),
+        ..playback::VideoMeta::default()
     };
     let play_json: Value = serde_json::from_str(
         r#"{"code":0,"data":{"dash":{"video":[{"id":80,"codecid":12,"codecs":"hev1","bandwidth":2000000,"baseUrl":"https://edge.bilivideo.cn:18443/v.m4s","backupUrl":["https://xy.mcdn.bilivideo.cn:4480/v.m4s"]}],"flac":{"audio":{"bandwidth":1000000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/flac.m4s"}},"audio":[{"id":30280,"bandwidth":192000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/aac.m4s"}]}}}"#,
@@ -809,4 +813,403 @@ fn host_events_with_v012_rich_playback_snapshot_and_future_fields_decode_cleanly
             .event(ev, &mut host, 1_700_000_000_000)
             .expect("plugin must handle v0.0.12 host event without error");
     }
+}
+
+#[test]
+fn unified_target_parser_covers_cheese_priority_collections_medialists_spaces_and_play_hints() {
+    use crate::route::{FolderNode, FolderRoute};
+    use crate::wbi::{BiliTarget, PlayHint};
+
+    // 1. `/cheese/` MUST take priority over generic Bangumi `ss` / `ep` matching!
+    assert_eq!(
+        wbi::parse_target("https://www.bilibili.com/cheese/play/ss367705865"),
+        Some(BiliTarget::CheeseSeason(367705865))
+    );
+    assert_eq!(
+        wbi::parse_target("https://bilibili.com/cheese/play/ep2831410?csource=private_space"),
+        Some(BiliTarget::CheeseEpisode(2831410))
+    );
+    assert_eq!(
+        wbi::parse_target("https://m.bilibili.com/cheese/play/ss1312"),
+        Some(BiliTarget::CheeseSeason(1312))
+    );
+    assert_eq!(
+        wbi::parse_target("https://m.bilibili.com/cheese/play/ep2705373"),
+        Some(BiliTarget::CheeseEpisode(2705373))
+    );
+    assert_eq!(
+        wbi::parse_target("cheese:ss367705865"),
+        Some(BiliTarget::CheeseSeason(367705865))
+    );
+    assert_eq!(
+        wbi::parse_target("cheese:ss:164438922"),
+        Some(BiliTarget::CheeseSeason(164438922))
+    );
+    assert_eq!(
+        wbi::parse_target("cheese:ep2831410"),
+        Some(BiliTarget::CheeseEpisode(2831410))
+    );
+    assert_eq!(
+        wbi::parse_target("pugv:ep:2832258"),
+        Some(BiliTarget::CheeseEpisode(2832258))
+    );
+    // Bangumi `ss` / `ep` remain unaffected.
+    assert_eq!(
+        wbi::parse_target("https://www.bilibili.com/bangumi/play/ss43164"),
+        Some(BiliTarget::Season(43164))
+    );
+    assert_eq!(
+        wbi::parse_target("ss43164"),
+        Some(BiliTarget::Season(43164))
+    );
+    assert_eq!(
+        wbi::parse_target("ep693247"),
+        Some(BiliTarget::Episode(693247))
+    );
+
+    // 2. Multi-P part vs folder shorthands.
+    assert_eq!(
+        wbi::parse_target("ugc:BV1uv411q7Mv:556"),
+        Some(BiliTarget::UgcPart {
+            bvid: "BV1uv411q7Mv".into(),
+            cid: 556,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("ugc:BV1uv411q7Mv"),
+        Some(BiliTarget::Bvid {
+            bvid: "BV1uv411q7Mv".into(),
+            cid: None,
+            page: 1,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("bv1uv411q7Mv?p=4"),
+        Some(BiliTarget::Bvid {
+            bvid: "BV1uv411q7Mv".into(),
+            cid: None,
+            page: 4,
+        })
+    );
+
+    // 3. Medialists, Watchlater, Favorites, Collections, UP Series, and UP Space URLs + PlayHint.
+    assert_eq!(
+        wbi::parse_target_with_hint(
+            "https://www.bilibili.com/list/ml3466573969?oid=101&bvid=BV1uv411q7Mv&p=2"
+        ),
+        Some((
+            BiliTarget::FavFolder {
+                media_id: 3466573969
+            },
+            PlayHint {
+                bvid: Some("BV1uv411q7Mv".into()),
+                oid: Some(101),
+                page: Some(2),
+            }
+        ))
+    );
+    assert_eq!(
+        wbi::parse_target("https://www.bilibili.com/medialist/play/ml1513762000"),
+        Some(BiliTarget::FavFolder {
+            media_id: 1513762000
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("ml3466573969"),
+        Some(BiliTarget::FavFolder {
+            media_id: 3466573969
+        })
+    );
+    assert_eq!(
+        wbi::parse_target_with_hint(
+            "https://www.bilibili.com/list/watchlater?bvid=BV1be41127ft&oid=999"
+        ),
+        Some((
+            BiliTarget::Watchlater,
+            PlayHint {
+                bvid: Some("BV1be41127ft".into()),
+                oid: Some(999),
+                page: None,
+            }
+        ))
+    );
+    assert_eq!(
+        wbi::parse_target("https://www.bilibili.com/medialist/play/watchlater"),
+        Some(BiliTarget::Watchlater)
+    );
+    assert_eq!(
+        wbi::parse_target("watchlater"),
+        Some(BiliTarget::Watchlater)
+    );
+    assert_eq!(
+        wbi::parse_target_with_hint(
+            "https://www.bilibili.com/medialist/play/946974?business=space_collection&business_id=2046621&bvid=BV1ZM4m1y7aD&p=2"
+        ),
+        Some((
+            BiliTarget::UgcSeason {
+                mid: 946974,
+                season_id: 2046621,
+                bvid_hint: Some("BV1ZM4m1y7aD".into()),
+                section_id: None,
+            },
+            PlayHint {
+                bvid: Some("BV1ZM4m1y7aD".into()),
+                oid: None,
+                page: Some(2),
+            }
+        ))
+    );
+    assert_eq!(
+        wbi::parse_target("https://space.bilibili.com/946974/lists/2046621?type=season"),
+        Some(BiliTarget::UgcSeason {
+            mid: 946974,
+            season_id: 2046621,
+            bvid_hint: None,
+            section_id: None,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("https://space.bilibili.com/946974/channel/collectiondetail?sid=2046621"),
+        Some(BiliTarget::UgcSeason {
+            mid: 946974,
+            season_id: 2046621,
+            bvid_hint: None,
+            section_id: None,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("https://space.bilibili.com/37974444/lists/5206987?type=series"),
+        Some(BiliTarget::Series {
+            mid: 37974444,
+            series_id: 5206987,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("https://space.bilibili.com/37974444/channel/seriesdetail?sid=5206987"),
+        Some(BiliTarget::Series {
+            mid: 37974444,
+            series_id: 5206987,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("https://www.bilibili.com/list/37974444?sid=5206987"),
+        Some(BiliTarget::Series {
+            mid: 37974444,
+            series_id: 5206987,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target(
+            "https://space.bilibili.com/254463269/favlist?fid=3466573969&ftype=create"
+        ),
+        Some(BiliTarget::FavFolder {
+            media_id: 3466573969
+        })
+    );
+    assert_eq!(
+        wbi::parse_target(
+            "https://space.bilibili.com/293793435/favlist?fid=1452386&ftype=collect&ctype=21"
+        ),
+        Some(BiliTarget::UgcSeason {
+            mid: 0,
+            season_id: 1452386,
+            bvid_hint: None,
+            section_id: None,
+        })
+    );
+    assert_eq!(
+        wbi::parse_target("https://space.bilibili.com/946974/lists"),
+        Some(BiliTarget::Space { mid: 946974 })
+    );
+    assert_eq!(
+        wbi::parse_target("uid:946974"),
+        Some(BiliTarget::Space { mid: 946974 })
+    );
+
+    // 4. Plugin URI + multi-level FolderRoute (`playable_folder` inline Play at depth 2+).
+    let nested = FolderRoute::root(FolderNode::Space { mid: 946974 }, "影视飓风")
+        .child(FolderNode::SpaceLists { mid: 946974 }, "合集与系列")
+        .child(
+            FolderNode::UgcSeason {
+                mid: 946974,
+                season_id: 2046621,
+                bvid_hint: Some("BV1be41127ft".into()),
+            },
+            "合集·样片日记",
+        );
+    assert_eq!(
+        wbi::parse_target(&nested.encode()),
+        Some(BiliTarget::UgcSeason {
+            mid: 946974,
+            season_id: 2046621,
+            bvid_hint: Some("BV1be41127ft".into()),
+            section_id: None,
+        })
+    );
+    let plugin_uri = format!(
+        "iris-plugin://community.bilibili/cheese/{}",
+        wbi::encode_query_component("cheese:ep:2831410")
+    );
+    assert_eq!(
+        wbi::parse_plugin_target(&plugin_uri),
+        Some((
+            "cheese".into(),
+            BiliTarget::CheeseEpisode(2831410),
+            PlayHint::default()
+        ))
+    );
+}
+
+#[test]
+fn folder_route_preserves_ancestry_breadcrumbs_parent_id_fencing_and_byte_caps() {
+    use crate::route::{
+        FolderNode, FolderRoute, MAX_BADGE_BYTES, MAX_BREADCRUMBS, MAX_FOLDER_ID_BYTES,
+        sanitize_badge,
+    };
+
+    // 1. Depth-1 shorthand echoes raw_folder_id verbatim and sets parent_id = None.
+    let shorthand = FolderRoute::decode("fav:3466573969").expect("decode fav shorthand");
+    assert_eq!(
+        shorthand.page_folder_id().as_deref(),
+        Some("fav:3466573969")
+    );
+    assert_eq!(shorthand.parent_id(), None);
+    assert_eq!(
+        shorthand.leaf(),
+        &FolderNode::FavFolder {
+            media_id: 3466573969
+        }
+    );
+    let crumbs1 = shorthand.breadcrumbs_with_title(Some("默认收藏夹"));
+    assert_eq!(crumbs1.len(), 1);
+    assert_eq!(crumbs1[0].folder_id.as_deref(), Some("fav:3466573969"));
+    assert_eq!(crumbs1[0].label, "默认收藏夹");
+
+    // 2. 4-level nested route preserves ancestor labels, parent_id, and recursive click-back.
+    let d1 = shorthand.with_leaf_label("默认收藏夹");
+    let d2 = d1.child(
+        FolderNode::UgcSeason {
+            mid: 946974,
+            season_id: 2046621,
+            bvid_hint: Some("BV1be41127ft".into()),
+        },
+        "合集·样片日记",
+    );
+    let d3 = d2.child(
+        FolderNode::UgcSeasonSection {
+            mid: 946974,
+            season_id: 2046621,
+            section_id: 77,
+            bvid_hint: Some("BV1be41127ft".into()),
+        },
+        "正片章节",
+    );
+    let d4 = d3.child(
+        FolderNode::UgcPages {
+            bvid: "BV1ZM4m1y7aD".into(),
+        },
+        "多P样片",
+    );
+    let raw_d4 = d4.encode();
+    assert!(raw_d4.len() <= MAX_FOLDER_ID_BYTES);
+
+    let decoded_d4 = FolderRoute::decode(&raw_d4).expect("decode depth-4 route");
+    assert_eq!(
+        decoded_d4.page_folder_id().as_deref(),
+        Some(raw_d4.as_str())
+    );
+    assert_eq!(decoded_d4.depth(), 4);
+    assert_eq!(
+        decoded_d4.leaf(),
+        &FolderNode::UgcPages {
+            bvid: "BV1ZM4m1y7aD".into()
+        }
+    );
+    assert_eq!(
+        decoded_d4.parent_id().as_deref(),
+        Some(d3.encode().as_str())
+    );
+
+    let crumbs = decoded_d4.breadcrumbs();
+    assert_eq!(
+        crumbs.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+        ["默认收藏夹", "合集·样片日记", "正片章节", "多P样片"]
+    );
+    // Clicking breadcrumb[1] decodes straight back to depth-2 with parent = depth-1.
+    let back_to_d2 = FolderRoute::decode(crumbs[1].folder_id.as_deref().unwrap()).unwrap();
+    assert_eq!(back_to_d2.depth(), 2);
+    assert_eq!(
+        FolderRoute::decode(&back_to_d2.parent_id().unwrap())
+            .unwrap()
+            .parent_id(),
+        None
+    );
+
+    // 3. `sibling` switches Bangumi related seasons at the same depth without growing ancestry.
+    let s1 = FolderRoute::root(FolderNode::Space { mid: 1 }, "番剧空间")
+        .child(FolderNode::PgcSeason { season_id: 43164 }, "第一季");
+    let s2 = s1.sibling(FolderNode::PgcSeason { season_id: 43165 }, "剧场版");
+    assert_eq!(s2.depth(), 2);
+    assert_eq!(s2.leaf(), &FolderNode::PgcSeason { season_id: 43165 });
+
+    // 4. All 17 FolderNode variants round-trip through `r1:` and stay <= 16 breadcrumbs / <= 4096 B.
+    let all_nodes = [
+        FolderNode::FavFolder { media_id: 1 },
+        FolderNode::Watchlater,
+        FolderNode::PgcSeason { season_id: 2 },
+        FolderNode::PgcSection {
+            season_id: 2,
+            section_id: 3,
+        },
+        FolderNode::UgcPages {
+            bvid: "BV1uv411q7Mv".into(),
+        },
+        FolderNode::UgcSeason {
+            mid: 4,
+            season_id: 5,
+            bvid_hint: None,
+        },
+        FolderNode::UgcSeasonSection {
+            mid: 4,
+            season_id: 5,
+            section_id: 6,
+            bvid_hint: Some("BV1be41127ft".into()),
+        },
+        FolderNode::Series {
+            mid: 7,
+            series_id: 8,
+        },
+        FolderNode::Space { mid: 9 },
+        FolderNode::SpaceLists { mid: 9 },
+        FolderNode::SpaceCheese { mid: 9 },
+        FolderNode::CheesePaid,
+        FolderNode::CheeseFav,
+        FolderNode::CheeseCategory {
+            classification_id: -1,
+        },
+        FolderNode::CheeseHot { category_id: 0 },
+        FolderNode::CheeseSeason {
+            season_id: 367705865,
+        },
+        FolderNode::CheeseSection {
+            season_id: 367705865,
+            section_id: 10,
+        },
+    ];
+    let mut chain = FolderRoute::root(all_nodes[0].clone(), "超长面包屑标签测试一");
+    for (idx, node) in all_nodes.iter().enumerate().skip(1) {
+        assert_eq!(
+            FolderRoute::decode(&FolderRoute::root(node.clone(), "单项").encode())
+                .unwrap()
+                .leaf(),
+            node
+        );
+        chain = chain.child(node.clone(), format!("第{idx}层目录标题"));
+    }
+    assert!(chain.depth() <= MAX_BREADCRUMBS);
+    assert!(chain.encode().len() <= MAX_FOLDER_ID_BYTES);
+
+    // 5. Badge sanitizer enforces <= 32 UTF-8 bytes on CJK character boundaries.
+    let badge = sanitize_badge("这是一段超过三十二字节限制的中文徽章文本测试").unwrap();
+    assert!(badge.len() <= MAX_BADGE_BYTES);
 }

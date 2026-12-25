@@ -5,6 +5,7 @@
 //! Cloud History (`history/cursor`), Live (`xlive`), and multi-P UGC folders.
 
 mod cards;
+pub mod collections;
 mod paging;
 mod parser;
 

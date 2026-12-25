@@ -622,6 +622,7 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
             source_id: "recommend".into(),
             entry_id: format!("ugc:{bvid}:{}", 20_000 + i),
             playlist: Vec::new(),
+            ..playback::VideoMeta::default()
         };
         plugin.remember_cid(&mut dummy_state, &meta, &meta.entry_id);
     }
@@ -642,6 +643,7 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
         source_id: "popular".into(),
         entry_id: "BV1AA411c7mD".into(),
         playlist: Vec::new(),
+        ..playback::VideoMeta::default()
     };
     plugin.remember_cid(&mut dummy_state, &bv_meta, "BV1AA411c7mD");
 
@@ -659,6 +661,7 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
         source_id: "bangumi".into(),
         entry_id: "ep:754321".into(),
         playlist: Vec::new(),
+        ..playback::VideoMeta::default()
     };
     plugin.remember_cid(&mut dummy_state, &ep_meta, "ss:12345");
 
