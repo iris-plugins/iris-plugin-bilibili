@@ -201,6 +201,9 @@ def main() -> int:
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
 
     plugin_id = str(manifest.get("id", ""))
+    for field in ("version", "api_version"):
+        if not re.fullmatch(r"0\.0\.(?:0|[1-9][0-9]*)", str(manifest.get(field, ""))):
+            raise ValueError(f"{field} must remain below 0.1.0 unless explicitly authorized")
     plugin_version = str(manifest.get("version", ""))
     if not plugin_id or plugin_id.startswith("iris."):
         raise AssertionError(f"Invalid community plugin id {plugin_id!r} (iris.* is reserved)")

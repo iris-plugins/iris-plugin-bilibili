@@ -2,9 +2,9 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-Requires Iris v0.0.63 or later (plugin API 0.1.9). Iris uses native Bilibili heat first and computes missing heat from timed comment counts. Use 0.4.2 on Iris 0.0.62.
+Requires Iris v0.0.63 or later (plugin API 0.0.9). Iris uses native Bilibili heat first and computes missing heat from timed comment counts. Use 0.4.2 on Iris 0.0.62.
 
-## Overview (`v0.5.x`)
+## Overview (`v0.0.5`)
 
 - **Eight Sources & Multi-Level Directories**: Select **哔哩哔哩** under `Browse → Locations` to switch across eight tabs: `Recommend / Popular / Bangumi / Cheese / Live / Following / Favorites / History`. Every folder supports **clickable multi-level breadcrumbs**, **parent navigation**, **in-folder keyword filtering**, and **one-click playable folders** (`playable_folder`). Use command **哔哩哔哩：输入 BV / av / ep / 直播间号播放…** (suggested shortcut `u`) to jump directly by ID or URL. Tabs requiring sign-in display an inline login prompt when signed out.
 - **Collections, Series, Subscribed Favorites & Creator Spaces**:
@@ -70,7 +70,7 @@ Requires Iris v0.0.63 or later (plugin API 0.1.9). Iris uses native Bilibili hea
 
 ## Compatibility & Verified Platforms
 
-- **Iris with API 0.1.9** · Protocol 2 / ABI 2 · API `0.1.9`.
+- **Iris with API 0.0.9** · Protocol 2 / ABI 2 · API `0.0.9`.
 - **Verified platforms**: Offline unit tests (`cargo test --locked`), Clippy (native + `wasm32-unknown-unknown`), and reproducible Wasm packaging verified on macOS, Windows, and Linux CI (`ubuntu-24.04`).
 
 ## Local Development & Reproducible Packaging
