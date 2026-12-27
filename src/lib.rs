@@ -1294,7 +1294,7 @@ impl BilibiliPlugin {
                     self.save_watch_progress(state, host, now_secs, paused_now);
                 }
                 if state.active_cid.is_some() && state.timeline.set_duration(duration) {
-                    return Ok(state.update_density());
+                    return Ok(state.update_activity());
                 }
                 Ok(Vec::new())
             }

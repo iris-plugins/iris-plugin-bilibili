@@ -1,5 +1,5 @@
 //! Bilibili's PBP data and per-CID danmaku density share one timeline with chapters.
-use crate::{HttpFlow, WindowState, wbi};
+use crate::{WindowState, wbi};
 use iris_plugin_sdk::api::v2::{
     HostCommand, Id, WireU64,
     enhance::{Chapter, HeatRange},
@@ -13,7 +13,7 @@ const MAX_BINS: usize = 256;
 pub(crate) struct Timeline {
     pub chapters: Vec<Chapter>,
     duration_ms: u64,
-    native: bool,
+    activity: Vec<iris_plugin_sdk::api::v2::enhance::ActivitySample>,
     heat: Vec<HeatRange>,
 }
 
@@ -105,6 +105,7 @@ impl WindowState {
             media,
             generation: self.generation,
             chapters: self.timeline.chapters.clone(),
+            activity: self.timeline.activity.clone(),
             heat: self.timeline.heat.clone(),
             skip: Vec::new(),
         }]
@@ -120,36 +121,23 @@ impl WindowState {
             return Vec::new();
         }
         let Some(heat) = heat else {
-            return self.update_density();
+            return Vec::new();
         };
-        self.timeline.native = true;
+
         self.timeline.heat = heat;
         self.timeline_commands()
     }
 
-    pub fn update_density(&mut self) -> Vec<HostCommand> {
-        let duration = self.timeline.duration_ms;
-        if self.timeline.native
-            || duration == 0
-            || self.danmaku.is_empty()
-            || self
-                .http_jobs
-                .values()
-                .any(|job| matches!(job.flow, HttpFlow::HighEnergy { .. }))
-        {
+    pub fn update_activity(&mut self) -> Vec<HostCommand> {
+        if self.timeline.duration_ms == 0 || self.danmaku.is_empty() {
             return Vec::new();
         }
-        let n = duration.div_ceil(1000).min(MAX_BINS as u64);
-        let mut counts = vec![0.; n as usize];
-        for item in &self.danmaku {
-            if item.start_ms < duration {
-                counts[(item.start_ms * n / duration) as usize] += 1.;
-            }
-        }
-        let Some(heat) = ranges(&counts, duration) else {
-            return Vec::new();
-        };
-        self.timeline.heat = heat;
+        self.timeline.activity = iris_plugin_sdk::source::audience_activity(
+            self.timeline.duration_ms as f64 / 1000.,
+            self.danmaku
+                .iter()
+                .map(|d| (d.start_ms, 0, d.text.as_str())),
+        );
         self.timeline_commands()
     }
 }
@@ -190,22 +178,14 @@ mod tests {
             ),
             ..Default::default()
         };
-        assert!(state.update_density().is_empty());
+        assert!(state.update_activity().is_empty());
         assert!(state.timeline.set_duration(5.));
-        assert!(!state.update_density().is_empty());
-        assert_eq!(
-            state
-                .timeline
-                .heat
-                .iter()
-                .map(|r| r.intensity)
-                .collect::<Vec<_>>(),
-            [100, 50]
-        );
+        assert!(!state.update_activity().is_empty());
+        assert_eq!(state.timeline.activity.len(), 3);
         let data = native(&payload(json!([0, 17044, 12558, 5411.5])));
         assert!(state.finish_heat(Id(1), 41, data.clone()).is_empty());
         assert!(!state.finish_heat(Id(1), 42, data).is_empty());
-        assert!(state.update_density().is_empty());
+        assert!(!state.update_activity().is_empty());
         assert_eq!(state.timeline.heat[0].start_ms.0, 3000);
     }
 }

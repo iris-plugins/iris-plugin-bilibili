@@ -427,7 +427,8 @@ fn full_pipeline_cheese_browse_chapter_drilldown_playable_folder_variant_switch_
     ));
 
     let heat_cmds = feed_http(&mut plugin, &mut host, heat_op, 200, vec![], b"{}");
-    assert!(heat_cmds.iter().any(|c| matches!(c, HostCommand::SetTimelineMeta { chapters, heat, .. } if chapters.len()==1 && heat.len()==1 && heat[0].start_ms.0<=12500 && heat[0].end_ms.0>12500)));
+    assert!(heat_cmds.is_empty());
+    assert!(pv2_cmds.iter().any(|c| matches!(c,HostCommand::SetTimelineMeta{chapters,activity,..} if chapters.len()==1 && activity.len()==1 && activity[0].preview=="考研加油")));
     // 6. `open_directory` command navigates back to the active Cheese folder, and `MediaEnded` reports `type=10` heartbeat.
     let open_dir_cmds = plugin
         .event(

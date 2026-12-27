@@ -613,7 +613,7 @@ impl BilibiliPlugin {
                 state.danmaku = danmaku::parse_danmaku_xml(xml);
                 state.danmaku_schedule = None;
                 let mut cmds = self.push_danmaku_window(state, host);
-                cmds.extend(state.update_density());
+                cmds.extend(state.update_activity());
                 cmds.extend(self.sync_ui(state));
                 cmds
             }

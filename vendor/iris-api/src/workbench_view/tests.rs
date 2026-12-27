@@ -255,6 +255,7 @@ fn circular_turntable_and_multipage_media_views_roundtrip_and_validate() {
     }"##;
     let doc: WorkbenchViewDoc = assert_decode_exact(turntable_raw);
     let ctx = WorkbenchValidationContext {
+        source_ids: Default::default(),
         role: super::WorkbenchRole::Main,
         auxiliary_ids: BTreeSet::from(["lyrics".into()]),
         available_assets: Some(BTreeSet::from(["assets/platter.svg".into()])),
@@ -359,6 +360,7 @@ fn circular_turntable_and_multipage_media_views_roundtrip_and_validate() {
 #[test]
 fn validator_catches_all_contract_violations() {
     let base_ctx = WorkbenchValidationContext {
+        source_ids: Default::default(),
         role: super::WorkbenchRole::Main,
         auxiliary_ids: BTreeSet::from(["lyrics".into()]),
         available_assets: Some(BTreeSet::from(["assets/ok.svg".into()])),
@@ -373,13 +375,22 @@ fn validator_catches_all_contract_violations() {
     let aux_bad = ViewNode::Flow {
         id: None,
         direction: FlowDirection::Column,
+        layout_direction: None,
+        align: None,
         compact_below: None,
         gap: None,
         padding: None,
+        padding_start: None,
+        padding_end: None,
         background: None,
         children: vec![
             ViewNode::Viewport { id: "vp".into() },
             ViewNode::Button {
+                source: None,
+                folder_target: None,
+                subtitle: None,
+                badge: None,
+                show_progress: false,
                 id: "open_sub".into(),
                 action: ViewAction::OpenAuxiliary,
                 target: Some("lyrics".into()),
@@ -405,14 +416,23 @@ fn validator_catches_all_contract_violations() {
         children: vec![ViewNode::Flow {
             id: Some("p1".into()),
             direction: FlowDirection::Column,
+            layout_direction: None,
+            align: None,
             compact_below: None,
             gap: None,
             padding: None,
+            padding_start: None,
+            padding_end: None,
             background: None,
             children: vec![
                 ViewNode::Viewport { id: "vp1".into() },
                 ViewNode::Viewport { id: "vp2".into() },
                 ViewNode::Button {
+                    source: None,
+                    folder_target: None,
+                    subtitle: None,
+                    badge: None,
+                    show_progress: false,
                     id: "dup".into(),
                     action: ViewAction::SeekAbsolute,
                     target: None,
@@ -424,6 +444,11 @@ fn validator_catches_all_contract_violations() {
                     icon: None,
                 },
                 ViewNode::Button {
+                    source: None,
+                    folder_target: None,
+                    subtitle: None,
+                    badge: None,
+                    show_progress: false,
                     id: "dup".into(),
                     action: ViewAction::NavigateTo,
                     target: Some("no_such_page".into()),
@@ -512,9 +537,13 @@ fn validator_catches_all_contract_violations() {
         deep = ViewNode::Flow {
             id: None,
             direction: FlowDirection::Column,
+            layout_direction: None,
+            align: None,
             compact_below: None,
             gap: None,
             padding: None,
+            padding_start: None,
+            padding_end: None,
             background: None,
             children: vec![deep],
         };
@@ -525,9 +554,13 @@ fn validator_catches_all_contract_violations() {
     let many = ViewNode::Flow {
         id: None,
         direction: FlowDirection::Column,
+        layout_direction: None,
+        align: None,
         compact_below: None,
         gap: None,
         padding: None,
+        padding_start: None,
+        padding_end: None,
         background: None,
         children: (0..520)
             .map(|_| ViewNode::Line {
@@ -638,18 +671,26 @@ fn decor_clock_ccw_arc_asset_paths_and_simultaneous_viewport_rules() {
             ViewNode::Flow {
                 id: Some("a".into()),
                 direction: FlowDirection::Column,
+                layout_direction: None,
+                align: None,
                 compact_below: None,
                 gap: None,
                 padding: None,
+                padding_start: None,
+                padding_end: None,
                 background: None,
                 children: vec![ViewNode::Viewport { id: "vp_a".into() }],
             },
             ViewNode::Flow {
                 id: Some("b".into()),
                 direction: FlowDirection::Column,
+                layout_direction: None,
+                align: None,
                 compact_below: None,
                 gap: None,
                 padding: None,
+                padding_start: None,
+                padding_end: None,
                 background: None,
                 children: vec![ViewNode::Viewport { id: "vp_b".into() }],
             },
@@ -660,9 +701,13 @@ fn decor_clock_ccw_arc_asset_paths_and_simultaneous_viewport_rules() {
     let outer_plus_inner = ViewNode::Flow {
         id: None,
         direction: FlowDirection::Column,
+        layout_direction: None,
+        align: None,
         compact_below: None,
         gap: None,
         padding: None,
+        padding_start: None,
+        padding_end: None,
         background: None,
         children: vec![
             ViewNode::Viewport {
@@ -672,6 +717,11 @@ fn decor_clock_ccw_arc_asset_paths_and_simultaneous_viewport_rules() {
             ViewNode::Region {
                 id: "r1".into(),
                 fallback: vec![ViewNode::Button {
+                    source: None,
+                    folder_target: None,
+                    subtitle: None,
+                    badge: None,
+                    show_progress: false,
                     id: "bad_btn".into(),
                     action: ViewAction::TogglePlayback,
                     target: None,
@@ -703,9 +753,13 @@ fn validator_forbids_slot_in_auxiliary_and_recursive_region_or_template_nesting(
     let aux_slot = ViewNode::Flow {
         id: None,
         direction: FlowDirection::Column,
+        layout_direction: None,
+        align: None,
         compact_below: None,
         gap: None,
         padding: None,
+        padding_start: None,
+        padding_end: None,
         background: None,
         children: vec![ViewNode::Slot {
             id: "nested_slot".into(),
@@ -732,9 +786,13 @@ fn validator_forbids_slot_in_auxiliary_and_recursive_region_or_template_nesting(
             ViewNode::Flow {
                 id: None,
                 direction: FlowDirection::Row,
+                layout_direction: None,
+                align: None,
                 compact_below: None,
                 gap: None,
                 padding: None,
+                padding_start: None,
+                padding_end: None,
                 background: None,
                 children: Vec::new(),
             },
@@ -788,6 +846,11 @@ fn validator_forbids_slot_in_auxiliary_and_recursive_region_or_template_nesting(
 
     // [UI-8b] Repeating `list.item` / `grid.item` forbids `List`, `Grid`, `Pages`, and `Slot`.
     let leaf_btn = |id: &str| ViewNode::Button {
+        source: None,
+        folder_target: None,
+        subtitle: None,
+        badge: None,
+        show_progress: false,
         id: id.into(),
         action: ViewAction::PlayEntry,
         target: None,
@@ -803,22 +866,33 @@ fn validator_forbids_slot_in_auxiliary_and_recursive_region_or_template_nesting(
         icon: None,
     };
     let nested_in_item = ViewNode::List {
+        source: None,
+        title: None,
         id: "outer_list".into(),
         bind: ViewBinding::MediaSources,
         item: Box::new(ViewNode::Flow {
             id: None,
             direction: FlowDirection::Column,
+            layout_direction: None,
+            align: None,
             compact_below: None,
             gap: None,
             padding: None,
+            padding_start: None,
+            padding_end: None,
             background: None,
             children: vec![
                 ViewNode::List {
+                    source: None,
+                    title: None,
                     id: "inner_list".into(),
                     bind: ViewBinding::SourceEntries,
                     item: Box::new(leaf_btn("b1")),
                 },
                 ViewNode::Grid {
+                    source: None,
+                    title: None,
+                    max_rows: None,
                     id: "inner_grid".into(),
                     bind: ViewBinding::SourceEntries,
                     min_column_width: 120.0,
@@ -856,14 +930,20 @@ fn validator_forbids_slot_in_auxiliary_and_recursive_region_or_template_nesting(
 
     // Non-nested `Flow` item template inside `List` remains valid.
     let ok_item = ViewNode::List {
+        source: None,
+        title: None,
         id: "ok_list".into(),
         bind: ViewBinding::SourceEntries,
         item: Box::new(ViewNode::Flow {
             id: None,
             direction: FlowDirection::Row,
+            layout_direction: None,
+            align: None,
             compact_below: None,
             gap: Some(6.0),
             padding: None,
+            padding_start: None,
+            padding_end: None,
             background: None,
             children: vec![leaf_btn("ok_btn")],
         }),
@@ -1395,4 +1475,82 @@ fn content_panel_is_single_and_only_in_the_main_layout() {
         r#"{"kind":"flow","direction":"row","children":[{"kind":"content_panel","id":"a"},{"kind":"content_panel","id":"b"}]}"#,
     );
     assert!(validate_workbench_view("view", &pair, &context).is_err());
+}
+
+#[test]
+fn rtl_layout_fields_require_api_0_1_5_and_preserve_bidi_control_rejection() {
+    let raw = r#"{
+        "kind": "flow",
+        "id": "rtl_bar",
+        "direction": "row",
+        "layout_direction": "rtl",
+        "align": "start",
+        "padding": 8.0,
+        "padding_start": 16.0,
+        "padding_end": 4.0,
+        "children": [
+            {"kind": "text", "id": "arabic_title", "value": "مشغل وسائط متكامل مع دعم التخطيط من اليمين إلى اليسار"}
+        ]
+    }"#;
+    let doc: WorkbenchViewDoc = assert_decode_exact(raw);
+    let ctx = WorkbenchValidationContext::default();
+
+    for old in [None, Some("0.0.3"), Some("0.1.3"), Some("0.1.4")] {
+        let errs = doc
+            .validate_for_api("assets/rtl.json", &ctx, old)
+            .unwrap_err();
+        assert_eq!(errs[0].code, "workbench_ext_api_version");
+    }
+    let scope = doc
+        .validate_for_api("assets/rtl.json", &ctx, Some("0.1.5"))
+        .expect("API 0.1.5 accepts RTL layout extensions");
+    assert!(scope.uses_workbench_ext);
+
+    // Negative directional padding is rejected.
+    let bad_pad: WorkbenchViewDoc = assert_decode_exact(
+        r#"{"kind":"flow","direction":"row","padding_start":-2.0,"children":[]}"#,
+    );
+    assert!(bad_pad.validate("assets/rtl.json", &ctx).is_err());
+
+    // Anti-spoofing red line: bidi control characters MUST STILL be rejected even in RTL flows!
+    for ch in ['\u{202E}', '\u{2066}', '\u{2067}', '\u{200F}', '\u{061C}'] {
+        let spoof_json = format!(
+            r#"{{"kind":"flow","direction":"row","layout_direction":"rtl","children":[{{"kind":"text","value":"ok{}spoof"}}]}}"#,
+            ch
+        );
+        let spoof: WorkbenchViewDoc = serde_json::from_str(&spoof_json).unwrap();
+        let errs = spoof
+            .validate_for_api("assets/spoof.json", &ctx, Some("0.1.5"))
+            .unwrap_err();
+        assert!(
+            errs.iter().any(|d| d.code == "invalid_text_value"),
+            "expected bidi control U+{:04X} rejection, got {errs:?}",
+            ch as u32
+        );
+    }
+}
+
+#[test]
+fn catalog_controls_require_new_api_and_declared_directories() {
+    use serde_json::json;
+    let ctx = WorkbenchValidationContext {
+        source_ids: BTreeSet::from(["audio".into()]),
+        ..Default::default()
+    };
+    let make = |n, source: &str| {
+        let controls = (0..n).map(|i|json!({"kind":"search_field","id":format!("q{i}"), "placeholder":"Search", "target":"home","source":{"source_id":source,"folder_id":format!("season-{i}")}})).collect::<Vec<_>>();
+        serde_json::from_value::<WorkbenchViewDoc>(json!({"kind":"pages","id":"catalog","start":"home","children":[
+            {"kind":"flow","id":"home","direction":"column","children":controls},
+            {"kind":"flow","id":"show","direction":"column","children":[
+                {"kind":"source_filters","id":"filters"},{"kind":"sibling_picker","id":"seasons"},
+                {"kind":"number_grid","id":"episodes","bind":"source.entries","target":"home"}
+            ]},
+            {"kind":"viewport","id":"player"}
+        ]})).unwrap()
+    };
+    let check = |n, src, api| make(n, src).validate_for_api("view.json", &ctx, Some(api));
+    check(4, "audio", "0.1.8").unwrap();
+    assert!(check(4, "audio", "0.1.7").is_err());
+    assert!(check(1, "missing", "0.1.8").is_err());
+    assert!(check(5, "audio", "0.1.8").is_err());
 }

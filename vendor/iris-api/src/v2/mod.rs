@@ -1,6 +1,8 @@
 //! Versioned Wasm contracts. No host I/O or JSON implementation dependencies.
 
 pub mod crypto;
+mod dependency;
+pub use dependency::{DeliveryContract, PluginDependency};
 pub mod enhance;
 pub mod manifest;
 pub mod source;
@@ -17,10 +19,19 @@ pub use wire::{
 pub use crate::integer::{Id, WireU64};
 pub use manifest::{
     AutoRuleSpec, AutoRuleStateKey, Capability, ComponentSlotSpec, HostRule, Manifest,
-    NetworkDeclaration, SubtitleTransferMode, SubtitleTransferSpec,
+    NetworkDeclaration, SubtitleTransferMode, SubtitleTransferSpec, ViewportGesture,
 };
 use serde::{Deserialize, Serialize};
 pub use source::SourceEntrySummary;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryOutcome {
+    Completed,
+    Rejected,
+    Failed,
+    Unknown,
+}
 
 pub const ABI_VERSION: u32 = 2;
 pub const MESSAGE_LIMIT: usize = 64 * 1024;

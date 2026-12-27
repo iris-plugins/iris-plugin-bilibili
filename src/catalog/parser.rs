@@ -52,6 +52,7 @@ pub fn parse_browse_response(
     if code == -101 || code == -401 {
         let route = kind.folder_route();
         return Ok(SourcePage {
+            siblings: Vec::new(),
             revision: None,
             breadcrumbs: route.map(FolderRoute::breadcrumbs).unwrap_or_default(),
             source_id: source_id.into(),
@@ -939,6 +940,7 @@ pub fn parse_browse_response(
     }
 
     let mut page = SourcePage {
+        siblings: Vec::new(),
         revision: None,
         breadcrumbs,
         source_id: source_id.into(),

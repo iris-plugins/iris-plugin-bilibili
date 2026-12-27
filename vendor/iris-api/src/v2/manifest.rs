@@ -14,6 +14,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ViewportGesture {
+    SwipeUp,
+    SwipeDown,
+    SwipeLeft,
+    SwipeRight,
+    DoubleClick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Capability {
     ReadState,
     ControlPlayback,
@@ -29,6 +39,9 @@ pub enum Capability {
     InsertVideoFrame,
     ReadSubtitleCue,
     TranscribeAudio,
+    /// Read bounded PCM segments of the current local file's selected audio track.
+    ReadMediaAudio,
+    ReadLocalFiles,
     UiStatus,
     UiOverlay,
     UiToolbar,
@@ -118,8 +131,15 @@ pub struct Manifest {
     pub permissions: Vec<Capability>,
     #[serde(default)]
     pub network: NetworkDeclaration,
+    /// Exact home-relative files (`~/.tool/auth.json`) readable with
+    /// [`Capability::ReadLocalFiles`]; the host lists them before installation.
+    #[serde(default)]
+    pub local_files: Vec<String>,
     #[serde(default)]
     pub commands: Vec<CommandSpec>,
+    /// Playback surface bindings to declared commands, scoped to the current source.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub viewport_gestures: std::collections::BTreeMap<ViewportGesture, String>,
     #[serde(default)]
     pub dock_panels: Vec<crate::DockPanelSpec>,
     #[serde(default)]
@@ -158,6 +178,11 @@ pub struct Manifest {
     /// Optional playback automation rules subject to host per-session ownership & manual takeover arbitration.
     #[serde(default)]
     pub auto_rules: Vec<AutoRuleSpec>,
+    /// Optional functionality only. A declaration grants no permissions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<super::PluginDependency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_contracts: Vec<super::DeliveryContract>,
 }
 
 impl Manifest {
@@ -170,8 +195,18 @@ impl Manifest {
             overlay: self.permissions.contains(&Capability::UiOverlay),
         }
     }
+    /// Isolated bundled plugin fonts and RTL structural layout mirroring (API >= 0.1.5).
+    pub fn supports_workbench_ext(&self) -> bool {
+        self.api_version
+            .as_deref()
+            .and_then(crate::ApiVersion::parse)
+            .is_some_and(|v| v >= crate::WORKBENCH_EXT_API)
+    }
     /// Dock panels, documents and media notes.
     pub fn supports_documents(&self) -> bool {
+        self.requires_api_at_least(4)
+    }
+    fn requires_api_at_least(&self, patch: u64) -> bool {
         self.api_version
             .as_deref()
             .and_then(crate::ApiVersion::parse)
@@ -179,7 +214,7 @@ impl Manifest {
                 v >= crate::ApiVersion {
                     major: 0,
                     minor: 1,
-                    patch: 4,
+                    patch,
                 }
             })
     }
@@ -233,6 +268,15 @@ impl Manifest {
         {
             return Err("invalid plugin identity");
         }
+        super::PluginDependency::validate_all(
+            &self.id,
+            &self.dependencies,
+            self.api_version.as_deref(),
+        )?;
+        super::DeliveryContract::validate_receivers(
+            &self.delivery_contracts,
+            self.api_version.as_deref(),
+        )?;
         if self
             .entry
             .as_deref()
@@ -280,6 +324,20 @@ impl Manifest {
         {
             return Err("invalid panel permissions, subscriptions, entry or API version");
         }
+        if !self.viewport_gestures.is_empty()
+            && (!self.requires_api_at_least(6)
+                || self.entry.is_none()
+                || !self.permissions.contains(&Capability::MediaSource)
+                || !self.permissions.contains(&Capability::ControlPlayback)
+                || self
+                    .viewport_gestures
+                    .values()
+                    .any(|id| !self.commands.iter().any(|c| &c.id == id)))
+        {
+            return Err(
+                "viewport_gestures requires API 0.1.6, a Wasm media source, control_playback and declared commands",
+            );
+        }
         let speech = self.permissions.contains(&Capability::TranscribeAudio);
         let media_notes = speech
             || self.permissions.contains(&Capability::InsertVideoFrame)
@@ -298,6 +356,20 @@ impl Manifest {
         {
             return Err("media notes require API 0.1.4, panel, read_state and no raw network");
         }
+        if self.permissions.contains(&Capability::ReadMediaAudio)
+            && (!self.requires_api_at_least(5)
+                || self.entry.is_none()
+                || !self.permissions.contains(&Capability::ReadState))
+        {
+            return Err("read_media_audio requires API 0.1.5, a Wasm entry and read_state");
+        }
+        let reads_files = self.permissions.contains(&Capability::ReadLocalFiles);
+        if reads_files == self.local_files.is_empty()
+            || (reads_files && (!self.requires_api_at_least(5) || self.entry.is_none()))
+        {
+            return Err("read_local_files requires API 0.1.5, a Wasm entry and local_files");
+        }
+        validate_local_files(&self.local_files)?;
         let mut panel_ids = std::collections::BTreeSet::new();
         for panel in &self.dock_panels {
             if let Some(service) = &panel.speech {
@@ -316,9 +388,12 @@ impl Manifest {
             && (!self.supports_content()
                 || self.entry.is_none()
                 || !(self.permissions.contains(&Capability::UiSidebar)
-                    || self.permissions.contains(&Capability::UiModal)))
+                    || self.permissions.contains(&Capability::UiModal)
+                    || (dock && self.requires_api_at_least(5))))
         {
-            return Err("content requires API 0.1.3, Wasm and a panel or modal permission");
+            return Err(
+                "content requires Wasm, a sidebar or modal and API 0.1.3, or a dock panel and API 0.1.5",
+            );
         }
         if subscribed.contains("component_use")
             && (!self.supports_components()
@@ -378,7 +453,18 @@ impl Manifest {
         if let Some(preset) = &self.preset {
             preset.validate()?;
         }
+        if let Some(theme) = &self.theme
+            && (!theme.fonts.is_empty() || theme.direction.is_some())
+            && !self.supports_workbench_ext()
+        {
+            return Err("theme fonts and layout direction require API 0.1.5");
+        }
         if let Some(workbench) = &self.workbench {
+            if (!workbench.fonts.is_empty() || workbench.direction.is_some())
+                && !self.supports_workbench_ext()
+            {
+                return Err("workbench fonts and layout direction require API 0.1.5");
+            }
             workbench.validate()?;
         }
         if let Some(locales) = &self.locales {
@@ -588,6 +674,27 @@ fn validate_host_rule(rule: &HostRule, tcp: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Each entry names one file below the user's home directory; no directories, patterns
+/// or parent segments, and nothing that Windows would read as another path.
+fn validate_local_files(files: &[String]) -> Result<(), &'static str> {
+    let unique: std::collections::BTreeSet<_> = files.iter().collect();
+    let valid = |path: &String| {
+        path.len() <= 256
+            && path.strip_prefix("~/").is_some_and(|rest| {
+                rest.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.ends_with(['.', ' '])
+                        && !part.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '~'])
+                        && !has_disallowed_single_line_char(part)
+                })
+            })
+    };
+    if files.len() > 8 || unique.len() != files.len() || !files.iter().all(valid) {
+        return Err("invalid local_files");
+    }
+    Ok(())
+}
+
 /// Validates a [`NetworkDeclaration`] matching host `url_resolver::validate_declaration`.
 pub fn validate_network_declaration(value: &NetworkDeclaration) -> Result<(), &'static str> {
     if value.net_hosts.len() > 128
@@ -717,6 +824,30 @@ pub fn validate_url_pattern(pattern: &str) -> Result<(), &'static str> {
 mod tests {
     use super::Manifest;
 
+    #[test]
+    fn optional_dependencies_and_receivers_require_their_api() {
+        let mut m = sample_manifest();
+        m.dependencies = serde_json::from_str(
+            r#"[{"id":"iris.guides","min_version":"0.1.0","feature":"Help"}]"#,
+        )
+        .unwrap();
+        m.api_version = Some("0.1.5".into());
+        assert!(m.validate().is_err());
+        m.api_version = Some("0.1.7".into());
+        assert!(m.validate().is_ok());
+        m.dependencies.clear();
+        m.delivery_contracts.push(super::super::DeliveryContract {
+            id: "notes.append".into(),
+            version: 1,
+        });
+        assert!(m.validate().is_ok());
+        m.api_version = None;
+        assert!(m.validate().is_err());
+        m.api_version = Some("0.1.7".into());
+        m.delivery_contracts.push(m.delivery_contracts[0].clone());
+        assert!(m.validate().is_err());
+    }
+
     fn sample_manifest() -> Manifest {
         serde_json::from_str(
             r#"{
@@ -749,6 +880,15 @@ mod tests {
         assert!(m.validate().is_err());
         m.permissions.push(super::Capability::NetHttp);
         assert!(m.validate().is_ok());
+        // A dock panel alone carries content from 0.1.5 on.
+        let mut dock = m.clone();
+        dock.permissions = vec![super::Capability::UiDockPanel];
+        dock.subscribe_events.push("dock_panel".into());
+        dock.dock_panels = serde_json::from_str(r#"[{"id": "list", "title": "List"}]"#).unwrap();
+        for (version, ok) in [("0.1.4", false), ("0.1.5", true)] {
+            dock.api_version = Some(version.into());
+            assert_eq!(dock.validate().is_ok(), ok, "{version}");
+        }
         m.subscribe_events.clear();
         assert!(m.validate().is_err());
     }
@@ -867,6 +1007,30 @@ mod tests {
         m.source_provider.as_mut().unwrap().short_name = Some("a".repeat(65));
         assert!(m.validate().is_err());
         m.source_provider.as_mut().unwrap().short_name = Some("bad\nname".into());
+        assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn viewport_gestures_require_a_declared_command_and_source_permissions() {
+        use super::{Capability, ViewportGesture};
+        let mut m = sample_manifest();
+        m.api_version = Some("0.1.6".into());
+        m.permissions = vec![Capability::ControlPlayback, Capability::MediaSource];
+        m.viewport_gestures
+            .insert(ViewportGesture::SwipeUp, "next".into());
+        assert!(m.validate().is_err());
+        m.commands.push(crate::CommandSpec {
+            id: "next".into(),
+            title: "Next".into(),
+            subtitle: None,
+            shortcut_hint: None,
+            context_menu: false,
+        });
+        m.validate().unwrap();
+        m.api_version = Some("0.1.5".into());
+        assert!(m.validate().is_err());
+        m.api_version = Some("0.1.6".into());
+        m.permissions.clear();
         assert!(m.validate().is_err());
     }
 

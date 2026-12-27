@@ -1667,6 +1667,7 @@ pub(crate) fn fallback_cheese_search_page(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(SourcePage {
+        siblings: Vec::new(),
         revision: None,
         breadcrumbs: Vec::new(),
         source_id: source_id.into(),

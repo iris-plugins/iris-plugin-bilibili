@@ -926,6 +926,7 @@ pub fn parse_cheese_home_page(
 
     sanitize_entries(&mut entries);
     Ok(SourcePage {
+        siblings: Vec::new(),
         revision: None,
         breadcrumbs: Vec::new(),
         source_id: source_id.into(),
@@ -976,6 +977,7 @@ fn build_routed_course_list_page(
     sanitize_entries(&mut entries);
     let next_page = has_more.then(|| (page_num.max(1) + 1).to_string());
     SourcePage {
+        siblings: Vec::new(),
         revision: None,
         breadcrumbs: clean_breadcrumbs(route, Some(&clean_title)),
         source_id: source_id.into(),
@@ -1081,6 +1083,7 @@ pub fn parse_cheese_search_page(
         format!("课堂搜索：{clean_kw}")
     };
     Ok(SourcePage {
+        siblings: Vec::new(),
         revision: None,
         breadcrumbs: Vec::new(),
         source_id: source_id.into(),
@@ -1704,6 +1707,7 @@ pub fn parse_cheese_season_directory(
             sanitize_entries(&mut entries);
 
             Ok(SourcePage {
+                siblings: Vec::new(),
                 revision: None,
                 breadcrumbs: clean_breadcrumbs(route, Some(&leaf_title)),
                 source_id: source_id.into(),
@@ -1767,6 +1771,7 @@ pub fn parse_cheese_season_directory(
 
             sanitize_entries(&mut entries);
             Ok(SourcePage {
+                siblings: Vec::new(),
                 revision: None,
                 breadcrumbs: clean_breadcrumbs(route, Some(&outline.title)),
                 source_id: source_id.into(),
