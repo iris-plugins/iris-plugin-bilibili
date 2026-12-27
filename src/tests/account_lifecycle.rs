@@ -730,6 +730,9 @@ fn percent_encoded_plugin_uris_and_fifo_cid_cache_preserve_enhancements_and_clea
     assert!(matches!(dm_task, Task::HttpStart { url, .. } if url.contains("oid=602")));
     assert!(matches!(pv2_task, Task::HttpStart { url, .. } if url.contains("cid=602")));
 
+    assert!(
+        matches!(host.pop().1, Task::HttpStart { url, .. } if url.contains("/pbp/data?") && url.contains("cid=602"))
+    );
     // Logout clears CidCache and per-window last_resolved_cid.
     plugin.windows.get_mut(&Id(1)).unwrap().last_resolved_cid =
         Some(("BV1AA411c7mD".into(), 501, 601));

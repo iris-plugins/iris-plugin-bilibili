@@ -377,6 +377,10 @@ fn full_pipeline_cheese_browse_chapter_drilldown_playable_folder_variant_switch_
         .unwrap();
     let (dm_op, dm_task) = host.pop();
     let (pv2_op, pv2_task) = host.pop();
+    let (heat_op, heat_task) = host.pop();
+    assert!(
+        matches!(heat_task, Task::HttpStart { url, headers, .. } if url == "https://bvc.bilivideo.com/pbp/data?aid=116904379353738&cid=39868435207&r=loader" && !headers.iter().any(|(k,_)| k.eq_ignore_ascii_case("cookie")))
+    );
     assert!(matches!(dm_task, Task::HttpStart { url, .. } if url.contains("oid=39868435207")));
     assert!(
         matches!(pv2_task, Task::HttpStart { url, .. } if url.contains("/x/player/wbi/v2?") && url.contains("aid=116904379353738") && url.contains("cid=39868435207") && !url.contains("bvid="))
@@ -422,6 +426,8 @@ fn full_pipeline_cheese_browse_chapter_drilldown_playable_folder_variant_switch_
         |c| matches!(c, HostCommand::SetTimelineMeta { chapters, .. } if chapters.len() == 1)
     ));
 
+    let heat_cmds = feed_http(&mut plugin, &mut host, heat_op, 200, vec![], b"{}");
+    assert!(heat_cmds.iter().any(|c| matches!(c, HostCommand::SetTimelineMeta { chapters, heat, .. } if chapters.len()==1 && heat.len()==1 && heat[0].start_ms.0<=12500 && heat[0].end_ms.0>12500)));
     // 6. `open_directory` command navigates back to the active Cheese folder, and `MediaEnded` reports `type=10` heartbeat.
     let open_dir_cmds = plugin
         .event(
@@ -1237,6 +1243,7 @@ fn rapid_media_switches_seeks_closes_and_account_resets_never_leak_control_http_
         let mut hb_ops = Vec::new();
         while let Some((tid, t)) = host.tasks.pop_front() {
             match t {
+                Task::HttpStart { url, .. } if url.contains("/pbp/data?") => {}
                 Task::HttpStart { url, .. } if url.contains("/x/v1/dm/list.so") => {
                     dm_op_opt = Some(tid);
                 }

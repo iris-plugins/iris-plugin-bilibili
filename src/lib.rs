@@ -12,6 +12,7 @@ mod danmaku_layout;
 mod danmaku_settings;
 mod enhance;
 mod flows;
+mod heat;
 mod library;
 pub mod playback;
 pub mod qr;
@@ -231,6 +232,10 @@ pub(crate) enum HttpFlow {
         variant: Option<String>,
     },
     Heartbeat,
+    HighEnergy {
+        media: Id,
+        cid: u64,
+    },
     DanmakuXml {
         media: Id,
         cid: u64,
@@ -309,7 +314,10 @@ impl HttpFlow {
     pub(crate) const fn is_media_enhancement(&self) -> bool {
         matches!(
             self,
-            Self::DanmakuXml { .. } | Self::PlayerV2 { .. } | Self::SubtitleBcc { .. }
+            Self::HighEnergy { .. }
+                | Self::DanmakuXml { .. }
+                | Self::PlayerV2 { .. }
+                | Self::SubtitleBcc { .. }
         ) || self.is_content_flow()
     }
 }
@@ -369,6 +377,7 @@ pub(crate) struct WindowState {
     pub active_aid: u64,
     pub last_resolved_cid: Option<(String, u64, u64)>,
     pub needs_wbi_player_v2: bool,
+    pub timeline: heat::Timeline,
     pub danmaku: Vec<DanmakuItem>,
     pub danmaku_schedule: Option<danmaku_layout::DanmakuSchedule>,
     pub now_playing: Option<library::NowPlaying>,
@@ -479,6 +488,7 @@ impl BilibiliPlugin {
                             state.on_context_changed(!state.account_reset, self.account_epoch);
                         if media_changed {
                             state.active_cid = None;
+                            state.timeline = Default::default();
                             state.danmaku.clear();
                             state.danmaku_schedule = None;
                             state.overlay_window = None;
@@ -935,7 +945,10 @@ impl BilibiliPlugin {
     }
 
     fn headers_for_http(&self, url: &str, flow: &HttpFlow) -> Vec<(String, String)> {
-        if matches!(flow, HttpFlow::SubtitleBcc { .. }) {
+        if matches!(
+            flow,
+            HttpFlow::SubtitleBcc { .. } | HttpFlow::HighEnergy { .. }
+        ) {
             return self.session.media_headers(false);
         }
         let referer = match flow {
@@ -1007,7 +1020,11 @@ impl BilibiliPlugin {
             body_handle: None,
             stream_body: false,
             follow_redirects,
-            timeout_ms: Some(25_000),
+            timeout_ms: Some(if matches!(flow, HttpFlow::HighEnergy { .. }) {
+                4000
+            } else {
+                25_000
+            }),
             origin_grant: None,
         })?;
         state.http_jobs.insert(
@@ -1231,6 +1248,18 @@ impl BilibiliPlugin {
                         cmds.extend(
                             self.fetch_enhancements(state, media, &bvid, aid, cid, host, now_secs),
                         );
+                        if !live && cid != 0 {
+                            state.timeline.set_duration(snapshot.duration);
+                            let _ = self.start_http(
+                                state,
+                                "GET",
+                                heat::url(aid, cid, &bvid),
+                                false,
+                                None,
+                                HttpFlow::HighEnergy { media, cid },
+                                host,
+                            );
+                        }
                     }
                 }
                 cmds.extend(self.sync_ui(state));
@@ -1263,6 +1292,9 @@ impl BilibiliPlugin {
                 }
                 if should_save {
                     self.save_watch_progress(state, host, now_secs, paused_now);
+                }
+                if state.active_cid.is_some() && state.timeline.set_duration(duration) {
+                    return Ok(state.update_density());
                 }
                 Ok(Vec::new())
             }

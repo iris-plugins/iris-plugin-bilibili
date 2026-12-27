@@ -2,9 +2,11 @@
 
 # Bilibili Plugin (`community.bilibili` · Protocol 2 / ABI 2)
 
-Release **0.4.1** (Plugin API `0.1.3`, sidebar 简介/评论 content panel) requires **Iris v0.0.61 or later**; on Iris v0.0.43–v0.0.60 keep using **[0.2.5](https://github.com/iris-plugins/iris-plugin-bilibili/releases/tag/v0.2.5)** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
+Release **0.4.2** (Plugin API `0.1.3`, sidebar 简介/评论 content panel) requires **Iris v0.0.61 or later**; on Iris v0.0.43–v0.0.60 keep using **[0.2.5](https://github.com/iris-plugins/iris-plugin-bilibili/releases/tag/v0.2.5)** (Plugin API `0.0.3`). Because permissions and allowed network hosts are unchanged from `0.2.5`, existing GitHub installations update silently in place via **Settings → Plugins** while preserving credentials and watch progress.
 
 A standalone **Bilibili Wasm sandbox plugin** for [Iris](https://github.com/Alpenl/iris) (`v0.0.61` or later, Plugin API `0.1.3`), built on the `iris-plugin-sdk` 0.4.0 sources vendored from the Iris `v0.0.61` tag (`vendor/`) with zero changes to Iris core.
+
+In Iris v0.0.62 and later, enable **Settings → Appearance → Timeline Curve**. Each on-demand part or episode uses native Bilibili activity when available, otherwise the density of the downloaded comments by playback time. Hiding the overlay does not disable the curve. Live streams and videos without either signal keep the plain timeline.
 
 ## Overview (`v0.4.x`)
 

@@ -120,7 +120,7 @@ impl WindowState {
     /// Handles a `generation.media` advance within the same `generation.context`:
     /// - Context-scoped `http_jobs` (`Browse`, `Nav`, `Qr*`, `Heartbeat`, `Resolve*`, etc.) and
     ///   `secret_*_op` remain live on the host and stay intact in place.
-    /// - Old-media enhancement HTTP jobs (`DanmakuXml`, `PlayerV2`, `SubtitleBcc`) are explicitly
+    /// - Old-media enhancement HTTP jobs (`HighEnergy`, `DanmakuXml`, `PlayerV2`, `SubtitleBcc`) are explicitly
     ///   cancelled via `host.close` so their `ControlHttp` slots release immediately.
     /// - `ArtifactBegin`/`ArtifactWrite` (`sub_jobs`) were already revoked by the host's
     ///   `scope.cancel` on `media` advance and are dropped without calling `host.close`.
@@ -129,6 +129,7 @@ impl WindowState {
         self.sub_jobs.clear();
         self.pending_subtitles.clear();
         self.active_cid = None;
+        self.timeline = Default::default();
         self.danmaku.clear();
         self.danmaku_schedule = None;
         self.overlay_window = None;
@@ -178,6 +179,7 @@ impl WindowState {
         self.pending_subtitles.clear();
         self.active_media = None;
         self.active_cid = None;
+        self.timeline = Default::default();
         self.danmaku.clear();
         self.danmaku_schedule = None;
         self.overlay_window = None;

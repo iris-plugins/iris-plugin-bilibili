@@ -716,14 +716,23 @@ fn source_auth_state_and_bilibili_subtitles_work_across_multipage_and_ai_tracks(
     let (_dm_op, _) = host.pop();
     let (pv2_op, pv2_task) = host.pop();
     assert!(matches!(pv2_task, Task::HttpStart { url, .. } if url.contains("w_rid=")));
-    let _ = feed_http(
+    let (heat_op, task) = host.pop();
+    assert!(
+        matches!(task, Task::HttpStart { url, headers, .. } if url=="https://bvc.bilivideo.com/pbp/data?aid=200&cid=777&bvid=BV1uv411q7Mv&r=loader" && !headers.iter().any(|(k,_)| k.eq_ignore_ascii_case("cookie")))
+    );
+    let native = feed_http(&mut plugin, &mut host, heat_op, 200, vec![], br#"{"modules":[{"load_mode":"pbp","params":{"data":{"step_sec":15,"events":{"default":[0,2.5,10,0,0]}}}}]}"#);
+    assert!(
+        matches!(&native[..], [HostCommand::SetTimelineMeta { heat, .. }] if heat.iter().any(|r| r.intensity==100))
+    );
+    let updates = feed_http(
         &mut plugin,
         &mut host,
         pv2_op,
         200,
         vec![],
-        r#"{"code":0,"data":{"subtitle":{"subtitles":[{"lan":"en-US","lan_doc":"English","subtitle_url":"//aisubtitle.hdslb.com/en.json"},{"lan":"ai-zh","lan_doc":"中文（自动生成）","subtitle_url":"","subtitle_url_v2":"//aisubtitle.hdslb.com/ai-zh.json"}]}}}"#.as_bytes(),
+        r#"{"code":0,"data":{"view_points":[{"from":0,"content":"intro"}],"subtitle":{"subtitles":[{"lan":"en-US","lan_doc":"English","subtitle_url":"//aisubtitle.hdslb.com/en.json"},{"lan":"ai-zh","lan_doc":"中文（自动生成）","subtitle_url":"","subtitle_url_v2":"//aisubtitle.hdslb.com/ai-zh.json"}]}}}"#.as_bytes(),
     );
+    assert!(updates.iter().any(|cmd| matches!(cmd,HostCommand::SetTimelineMeta {heat, chapters,..} if !heat.is_empty() && chapters.len()==1)));
     // Chinese AI subtitle is prioritized ahead of English and fetched without Cookie headers.
     let (sub_op, sub_task) = host.pop();
     let Task::HttpStart { url, headers, .. } = sub_task else {

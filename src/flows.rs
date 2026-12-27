@@ -397,6 +397,7 @@ impl BilibiliPlugin {
     ) -> Vec<HostCommand> {
         let denied_hint = "（请在设置 → 插件中确认已授予哔哩哔哩网络访问权限）";
         match flow {
+            HttpFlow::HighEnergy { media, cid } => state.finish_heat(media, cid, None),
             HttpFlow::Nav { .. } => {
                 let message = format!("刷新 B站 WBI 签名密钥失败 ({})", error_message(code));
                 let mut cmds = Vec::new();
@@ -596,6 +597,12 @@ impl BilibiliPlugin {
         now_secs: u64,
     ) -> Vec<HostCommand> {
         match flow {
+            HttpFlow::HighEnergy { media, cid } => {
+                let samples = (status == 200)
+                    .then(|| crate::heat::native(&body))
+                    .flatten();
+                state.finish_heat(media, cid, samples)
+            }
             HttpFlow::DanmakuXml { media, cid } => {
                 if state.active_media != Some(media) || state.active_cid != Some(cid) {
                     return Vec::new();
@@ -606,6 +613,7 @@ impl BilibiliPlugin {
                 state.danmaku = danmaku::parse_danmaku_xml(xml);
                 state.danmaku_schedule = None;
                 let mut cmds = self.push_danmaku_window(state, host);
+                cmds.extend(state.update_density());
                 cmds.extend(self.sync_ui(state));
                 cmds
             }
@@ -941,13 +949,8 @@ impl BilibiliPlugin {
                     .collect();
                 self.pump_next_subtitle(state, host);
                 if !chapters.is_empty() {
-                    vec![HostCommand::SetTimelineMeta {
-                        media,
-                        generation: state.generation,
-                        chapters,
-                        heat: Vec::new(),
-                        skip: Vec::new(),
-                    }]
+                    state.timeline.chapters = chapters;
+                    state.timeline_commands()
                 } else {
                     Vec::new()
                 }
